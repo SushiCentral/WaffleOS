@@ -1,6 +1,33 @@
+# Rust build output
 /target/
-*.log
-.env
+**/target/
+
+# Local validation reports, package artifacts, and scratch data
 /.local/
+
+# Secrets and machine-specific environment files
+.env
+.env.*
+!.env.example
+
+# Logs and crash dumps
+*.log
+*.log.*
+*.dmp
+
+# Python caches
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editor temporary files
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

@@ -1,58 +1,86 @@
-# Waffle OS Foundation
+# WaffleOS
 
 The elegance of macOS. The freedom of Linux. The intelligence of AI.
 
-This repository contains the first **read-only Rust Foundation slice**, not a
-bootable distribution. Waffle targets Arch Linux, KDE Plasma, and Wayland. There
-is no GUI, installer, AI integration, package mutation, or OS image here yet.
+WaffleOS is an early, read-only Rust foundation for an Arch Linux desktop built
+around KDE Plasma and Wayland. This repository is **not a bootable distribution**:
+it has no GUI, installer, AI integration, package mutation, or OS image yet.
 
-## Current state
+## Clone and build
+
+You need stable Rust 1.94 or newer, Cargo, rustfmt, and Clippy. The first Cargo
+build needs network access to download locked dependencies. Install Rust with
+[rustup](https://rustup.rs/) and add the required components if they are missing:
+
+```sh
+rustup toolchain install stable
+rustup component add rustfmt clippy
+```
+
+Then clone and build from the repository root:
+
+```sh
+git clone https://github.com/SushiCentral/WaffleOS.git
+cd WaffleOS
+cargo build --workspace --locked
+```
+
+Run the project checks before making changes:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+The checked-in `Cargo.lock` keeps dependency versions consistent. Cargo writes
+build output to `target/`, which is ignored by Git.
+
+## Run on Arch Linux
+
+The native daemon and client need an x86-64 Arch Linux login session and an
+ordinary, non-root user. Start the daemon in one terminal:
+
+```sh
+cargo run --locked -p waffled
+```
+
+In a second terminal, query it:
+
+```sh
+cargo run --locked -p waffle-client -- health
+cargo run --locked -p waffle-client -- system-info
+cargo run --locked -p waffle-client -- search system bash
+cargo run --locked -p waffle-client -- metadata system core/bash
+```
+
+These commands read existing system databases and do not install or refresh
+packages. Flatpak support is disabled by default. To use it, configure the name
+of an existing system remote in your own config; WaffleOS never adds a remote.
+See [Development](docs/DEVELOPMENT.md) for config details and lifecycle guidance.
+
+On Windows, formatting, compilation, and portable tests are supported, but the
+native daemon/client transport is unavailable. Arch-specific package operations
+require Arch Linux; Docker validation is optional and is not needed to build or
+test the portable Rust workspace.
+
+## Current capabilities
 
 | Capability | Status |
 | --- | --- |
 | Seven-crate Cargo workspace, errors, configuration, JSON logging | Implemented |
 | Versioned API and bounded request/response framing | Implemented |
-| Health, system information, package search/basic metadata | Implemented; real client/daemon and pacman reads pass in Arch container |
-| Linux Unix socket, same-user kernel credentials, private runtime directory | Implemented; native socket, permissions and lifecycle checks pass |
-| pacman search/info and one existing system Flatpak remote | Partial: pacman verified natively; recorded Flatpak 1.18.4 output passes, cached remote integration still unverified |
+| Health, system information, package search/basic metadata | Implemented; native client/daemon and pacman reads pass in Arch container |
+| Linux Unix socket, same-user kernel credentials, private runtime directory | Implemented; socket, permissions and lifecycle checks pass |
+| pacman search/info and one existing system Flatpak remote | Partial: pacman verified natively; Flatpak cache integration remains unverified |
 | Install, remove, refresh, updates, installed-item listing | Planned; unavailable through this API |
 | Root system service, polkit authorization, package transactions | Planned |
-| Local Arch package and opt-in systemd user unit | Staged package validated; actual install/remove and user-manager startup untested |
-| ISO, Btrfs recovery, GRUB, Calamares, desktop branding | Planned; not tested |
+| Local Arch package and opt-in systemd user unit | Staged package validated; install/remove and user-manager startup untested |
+| ISO, Btrfs recovery, GRUB, Calamares, desktop branding | Planned |
 
-## Build and verify
-
-Use stable Rust 1.94 or newer with Cargo, rustfmt and Clippy. The lockfile is
-included. Original Waffle code and documentation use [Apache 2.0](LICENSE);
-third-party components retain their own licenses. See [NOTICE](NOTICE) and the
-[license decision](docs/decisions/ADR-0004-project-license.md).
-
-```text
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --workspace --locked
-```
-
-On Windows, portable tests run and the daemon/client refuse native transport.
-On a non-root Arch VM login session, run in two terminals:
-
-```sh
-cargo run -p waffled
-```
-
-```sh
-cargo run -p waffle-client -- health
-cargo run -p waffle-client -- system-info
-cargo run -p waffle-client -- search system bash
-cargo run -p waffle-client -- metadata system core/bash
-```
-
-These commands use existing databases only; they do not install or refresh
-packages. Flatpak requires explicit configuration of an existing system remote.
 Search results identify their source and origin; an origin is not a trust
-endorsement. Flatpak's cached mode prefers cache but does not guarantee offline
-operation. See [development](docs/DEVELOPMENT.md) for exact settings and commands.
+endorsement. Flatpak cached mode prefers cache but does not guarantee offline
+operation. No telemetry or cloud account is present.
 
 ## Documentation
 
@@ -64,9 +92,9 @@ operation. See [development](docs/DEVELOPMENT.md) for exact settings and command
 - [Native Arch validation runner](validation/arch/README.md)
 - [Arch development packaging and removal](packaging/README.md)
 - [Roadmap](docs/ROADMAP.md)
-- [Session report](docs/SESSION_REPORT.md)
-- [License and native-validation follow-up](docs/SESSION_REPORT-2026-10-21.md)
-- [Staged packaging report](docs/SESSION_REPORT-2026-10-25.md)
+- [License](LICENSE) and [third-party notices](NOTICE)
+- [License decision](docs/decisions/ADR-0004-project-license.md)
+- [Latest packaging report](docs/SESSION_REPORT-2026-10-25.md)
 
-No system packages, services, boot settings, disks, or remotes are changed by the
-development workflow. No telemetry or cloud account is present.
+The development workflow does not change host packages, services, boot settings,
+disks, or package remotes.
