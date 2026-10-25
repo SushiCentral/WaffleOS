@@ -1,0 +1,4 @@
+Repository      : core
+Name            : bash
+Version         : 5.3.20-1
+Description     : The GNU Bourne Again shell

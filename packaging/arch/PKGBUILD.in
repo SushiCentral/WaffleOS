@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# Generated for a local source archive; not a published repository package.
+pkgname=waffle-foundation
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Read-only Waffle service and diagnostic client for Arch Linux'
+arch=('x86_64')
+license=('Apache-2.0' 'MIT' 'Unicode-3.0')
+depends=('glibc' 'gcc-libs' 'pacman' 'systemd')
+makedepends=('rust>=1.94' 'python')
+optdepends=('flatpak: read an explicitly configured existing system remote')
+options=('!debug' '!lto')
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('@SOURCE_SHA256@')
+
+build() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+    cargo build --release --locked --workspace
+    python scripts/arch_package.py licenses
+}
+
+check() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+    cargo test --release --locked --workspace
+    python -m unittest discover -s scripts/tests -v
+}
+
+package() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+    python scripts/arch_package.py stage --destdir "${pkgdir}"
+}

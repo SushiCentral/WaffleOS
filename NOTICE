@@ -1,0 +1,11 @@
+Waffle OS Foundation
+Copyright 2026 Waffle OS contributors
+
+Original Waffle OS Foundation code and documentation are licensed under the
+Apache License, Version 2.0. See LICENSE.
+
+Third-party dependencies and any future bundled distribution components retain
+their own licenses and notices. This license does not relicense Arch Linux,
+the Linux kernel, KDE, pacman, Flatpak, or other independently licensed works.
+
+This project is not affiliated with the Apache Software Foundation.

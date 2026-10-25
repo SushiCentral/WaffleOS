@@ -1,0 +1,10 @@
+{
+  "flatpak": "Flatpak 1.18.4",
+  "remote": "waffle-test-local",
+  "kind": "signed local synthetic catalog, real Flatpak CLI",
+  "catalog_sha256": "db84c43599ba3899c0c852264b8ae664ae306e05e26ea6fe95ad0394101738fd",
+  "remote_config_sha256": "c474c565b0c60ce05c8883a08133e0faee7f7c9c81001a788b1bc6eb81678ede",
+  "gpg_verification": "enabled (no verification bypass flags)",
+  "public_key_fingerprint": "61901BD3553FFBAB0A6E44D6131309B67F2BEDA0",
+  "catalog": "org.example.WaffleTest\tWaffleTest\t\t\tx86_64\tstable\n"
+}

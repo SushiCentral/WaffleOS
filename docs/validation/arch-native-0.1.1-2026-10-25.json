@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "started_utc": "2026-10-25T14:58:00.195793+00:00",
+  "status": "passed",
+  "checks": [
+    {
+      "name": "runner safety",
+      "exit_code": 0,
+      "seconds": 0.516
+    },
+    {
+      "name": "formatting",
+      "exit_code": 0,
+      "seconds": 0.216
+    },
+    {
+      "name": "clippy",
+      "exit_code": 0,
+      "seconds": 14.834
+    },
+    {
+      "name": "locked build",
+      "exit_code": 0,
+      "seconds": 12.926
+    },
+    {
+      "name": "unit and protocol tests",
+      "exit_code": 0,
+      "seconds": 21.172
+    },
+    {
+      "name": "native pacman",
+      "exit_code": 0,
+      "seconds": 2.528
+    }
+  ],
+  "observations": {
+    "native_client_daemon": "passed",
+    "system_package": "core/bash",
+    "socket_mode": "0600",
+    "directory_mode": "0700",
+    "malformed_protocol": "passed",
+    "duplicate_start": "passed",
+    "sigterm_sigint_cleanup": "passed",
+    "path_collision_preserved": "passed",
+    "unsafe_runtime_refused": "passed"
+  },
+  "limitations": [
+    "Container runs do not validate VM boot, systemd, cross-user credentials or recovery.",
+    "Flatpak is tested only when an existing remote is explicitly selected."
+  ],
+  "versions": {
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Arch Linux rust 1:1.99.1-1)",
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27) (Arch Linux rust 1:1.99.1-1)",
+    "pacman": ".--.                  Pacman v7.1.0 - libalpm v16.0.1\n/ _.-' .-.  .-.  .-.   Copyright (C) 2006-2025 Pacman Development Team\n\\  '-. '-'  '-'  '-'   Copyright (C) 2002-2006 Judd Vinet\n '--'\n                       This program may be freely redistributed under\n                       the terms of the GNU General Public License."
+  },
+  "finished_utc": "2026-10-25T14:58:53.110831+00:00"
+}

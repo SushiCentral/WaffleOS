@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Explicit disposable-container/VM tests. Refuses ordinary host execution.
+
+The outer runner provisions a private Arch root directory and an ext4 image file;
+QEMU runs without privileges, networking, shared directories or host disks. The
+guest installs/removes only the supplied local development package and enables
+only its disposable test user's service. This is not an installer or OS image.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import time
+
+import validate_arch as native
+
+ROOT = Path(__file__).resolve().parents[1]
+MARKER = "WAFFLE_VM_RESULT="
+
+
+def command(args: list[str], *, timeout: int = 120, ok: bool = True, **kwargs) -> subprocess.CompletedProcess:
+    result = subprocess.run(args, check=False, timeout=timeout, **kwargs)
+    if ok and result.returncode != 0:
+        # These are local test logs from fixed commands, not daemon logging.
+        for output in (result.stdout, result.stderr):
+            if output:
+                print(output[:4096].decode(errors="replace") if isinstance(output, bytes) else output[:4096], flush=True)
+    native.require(not ok or result.returncode == 0, f"System validation command failed: {Path(args[0]).name}.")
+    return result
+
+
+def require_container() -> None:
+    native.require(sys.platform == "linux" and os.geteuid() == 0, "Outer validation requires disposable Linux container root.")
+    native.require(Path("/.dockerenv").is_file() and os.environ.get("WAFFLE_DISPOSABLE_SYSTEM_TESTS") == "1", "Explicit disposable-container marker is required.")
+    native.require(not Path("/var/run/docker.sock").exists(), "A mounted Docker socket is forbidden.")
+
+
+def user_command(*args: str, ok: bool = True) -> subprocess.CompletedProcess:
+    return command(["runuser", "-u", "waffle", "--", "env", "XDG_RUNTIME_DIR=/run/user/10001", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/10001/bus", *args], capture_output=True, text=True, ok=ok)
+
+
+def require_guest() -> None:
+    native.require(sys.platform == "linux" and os.geteuid() == 0, "Guest validation requires Linux root.")
+    native.require("waffle.validation=1" in Path("/proc/cmdline").read_text().split(), "Test VM kernel marker is missing.")
+    native.require(Path("/proc/1/comm").read_text().strip() == "systemd", "Guest PID 1 must be systemd.")
+    virt = command(["systemd-detect-virt", "--vm"], capture_output=True, text=True)
+    native.require(virt.stdout.strip() == "qemu", "Only the isolated QEMU guest is accepted.")
+
+
+def user_cli(*args: str) -> dict:
+    result = user_command("/usr/bin/waffle-client", *args)
+    response = json.loads(result.stdout)
+    native.require(response.get("outcome", {}).get("status") == "ok", "Installed client returned an error.")
+    return response["outcome"]["data"]
+
+
+def unit(*args: str, ok: bool = True) -> subprocess.CompletedProcess:
+    # TCG makes a full test lifecycle fit inside systemd's real 60-second
+    # start-limit window. Clear only the disposable user's test counter before
+    # explicit starts so lifecycle coverage is independent of emulator speed;
+    # the packaged unit and its production start limit remain unchanged.
+    if args and args[0] in ("start", "restart"):
+        user_command("systemctl", "--user", "reset-failed", "waffled.service", ok=False)
+    return user_command("systemctl", "--user", *args, ok=ok)
+
+
+def wait_service() -> None:
+    expires = time.monotonic() + 20
+    while time.monotonic() < expires:
+        if user_command("/usr/bin/waffle-client", "health", ok=False).returncode == 0:
+            return
+        time.sleep(0.1)
+    raise native.ValidationError("Installed service did not become ready.")
+
+
+def guest() -> int:
+    # Refusals must not enter cleanup/report paths that invoke guest tools.
+    require_guest()
+    report = {"schema_version": 1, "status": "failed", "observations": {}, "limitations": ["Direct-kernel QEMU boot, ext4 test disk: no GRUB, Btrfs recovery, desktop, installer or distribution upgrade validation.", "Local development archive uses normal pacman local-file policy; it is not a signed release repository."]}
+    try:
+        archive = Path("/opt/waffle-tests/package.pkg.tar.zst")
+        expected = Path("/opt/waffle-tests/package.sha256").read_text().strip()
+        native.require(hashlib.sha256(archive.read_bytes()).hexdigest() == expected, "Guest package checksum mismatch.")
+        observations = report["observations"]
+        report["versions"] = {name: native.version(name) for name in ("pacman", "systemctl")}
+        observations["kernel"] = os.uname().release
+        observations["package_sha256"] = expected
+        command(["pacman", "-U", "--noconfirm", str(archive)])
+        command(["pacman", "-Qkk", "waffle-foundation"])
+        command(["loginctl", "enable-linger", "waffle"])
+        command(["systemctl", "start", "user@10001.service"])
+        native.require(unit("is-enabled", "waffled.service", ok=False).stdout.strip() == "disabled", "Package unexpectedly enabled its user service.")
+        native.require(unit("is-active", "waffled.service", ok=False).returncode != 0, "Package unexpectedly started its user service.")
+        observations["install_no_automatic_start_or_enable"] = "passed"
+        unit("start", "waffled.service")
+        wait_service()
+        health = user_cli("health")
+        native.require(health["mutations_enabled"] is False, "Service advertised mutations.")
+        observations["default_user_service_health"] = "passed"
+        # Software emulation makes a whole extra.db scan much slower than native
+        # execution. Keep product defaults unchanged and explicitly configure the
+        # test user before testing the emulated backend reads.
+        config = Path("/home/waffle/waffled-validation.toml")
+        config.write_text("backend_timeout_ms = 15000\nrequest_timeout_ms = 40000\n")
+        os.chown(config, 10001, 10001)
+        dropin = Path("/home/waffle/.config/systemd/user/waffled.service.d")
+        dropin.mkdir(parents=True)
+        (dropin / "validation.conf").write_text("[Service]\nExecStart=\nExecStart=/usr/bin/waffled --config /home/waffle/waffled-validation.toml\n")
+        for directory in (dropin, dropin.parent, dropin.parent.parent, dropin.parent.parent.parent):
+            os.chown(directory, 10001, 10001)
+        os.chown(dropin / "validation.conf", 10001, 10001)
+        unit("daemon-reload")
+        unit("restart", "waffled.service")
+        wait_service()
+        observations["tcg_read_deadlines"] = {"backend_ms": 15000, "request_ms": 40000, "product_defaults_changed": False}
+        native.require(user_cli("metadata", "system", "core/bash")["package"]["id"] == "core/bash", "Native metadata mismatch.")
+        native.require(bool(user_cli("search", "system", "bash")["results"]["candidates"]), "Native search returned no results.")
+        observations["installed_systemd_user_service_and_reads"] = "passed"
+        pid = int(unit("show", "waffled.service", "-p", "MainPID", "--value").stdout)
+        status = Path(f"/proc/{pid}/status").read_text()
+        native.require("Uid:\t10001\t10001\t10001\t10001" in status, "Service did not run as the ordinary test user.")
+        native.require("NoNewPrivs:\t1" in status and "Seccomp:\t2" in status, "User manager did not apply privilege/syscall restrictions.")
+        observations["ordinary_uid_no_new_privileges_seccomp"] = "passed"
+        runtime = Path("/run/user/10001")
+        path = runtime / "waffle/waffled.sock"
+        native.require(stat.S_IMODE(runtime.stat().st_mode) == 0o700 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700 and stat.S_IMODE(path.stat().st_mode) == 0o600, "Installed service permissions differ from contract.")
+        # First test actual filesystem isolation, then expose this test-only socket
+        # briefly to exercise kernel peer credentials independently of path access.
+        probe = str(Path(__file__).with_name("probe_peer.py"))
+        for user in ("other", "root"):
+            result = command(["runuser", "-u", user, "--", "python", probe, str(path)], capture_output=True, text=True)
+            native.require(json.loads(result.stdout)["result"] in ("filesystem_denied", "peer_denied"), "Unauthorized caller was accepted.")
+        try:
+            runtime.chmod(0o711)
+            path.parent.chmod(0o711)
+            path.chmod(0o666)
+            for user in ("other", "root"):
+                result = command(["runuser", "-u", user, "--", "python", probe, str(path)], capture_output=True, text=True)
+                native.require(json.loads(result.stdout)["result"] == "peer_denied", "Kernel peer authorization failed.")
+        finally:
+            path.chmod(0o600)
+            path.parent.chmod(0o700)
+            runtime.chmod(0o700)
+        user_cli("health")
+        observations["real_other_user_and_root_denied"] = "passed"
+        refusal = command(["/usr/bin/waffled"], ok=False, capture_output=True)
+        native.require(refusal.returncode != 0, "Daemon accepted root execution.")
+        lock = Path("/var/lib/pacman/db.lck")
+        with lock.open("xb"):
+            try:
+                user_cli("metadata", "system", "core/bash")
+                native.require(lock.is_file(), "Read-only service altered an external database lock.")
+            finally:
+                lock.unlink()
+        observations["external_database_lock_preserved"] = "passed (read only; no active transaction simulated)"
+        unit("enable", "waffled.service")
+        native.require(unit("is-enabled", "waffled.service").stdout.strip() == "enabled", "Explicit user enablement failed.")
+        unit("restart", "waffled.service")
+        wait_service()
+        unit("stop", "waffled.service")
+        native.require(not path.exists(), "systemd stop left the service socket.")
+        unit("start", "waffled.service")
+        wait_service()
+        # Reinstall uses the exact checksum-verified package; no fake version bump.
+        command(["pacman", "-U", "--noconfirm", str(archive)])
+        user_cli("health")
+        command(["pacman", "-Qkk", "waffle-foundation"])
+        upgrade = Path("/opt/waffle-tests/upgrade.pkg.tar.zst")
+        if upgrade.exists():
+            expected_upgrade = upgrade.with_suffix(".sha256").read_text().strip()
+            native.require(hashlib.sha256(upgrade.read_bytes()).hexdigest() == expected_upgrade, "Upgrade package checksum mismatch.")
+            before = user_cli("health")["version"]
+            command(["pacman", "-U", "--noconfirm", str(upgrade)])
+            command(["pacman", "-Qkk", "waffle-foundation"])
+            # The existing process remains alive until the user's explicit
+            # restart; the package has no implicit service-restart hook.
+            native.require(user_cli("health")["version"] == before, "Upgrade unexpectedly restarted the user's service.")
+            unit("restart", "waffled.service")
+            wait_service()
+            after = user_cli("health")["version"]
+            native.require(after != before, "Restart did not load the upgraded binary version.")
+            observations["package_upgrade"] = {"from": before, "to": after, "sha256": expected_upgrade, "automatic_restart": False}
+        else:
+            observations["package_upgrade"] = "not tested (no second version supplied)"
+        unit("stop", "waffled.service")
+        unit("disable", "waffled.service")
+        native.require(not path.exists(), "Final stop left the service socket.")
+        observations["enable_restart_stop_start_disable_and_reinstall"] = "passed"
+        command(["pacman", "-R", "--noconfirm", "waffle-foundation"])
+        native.require(not Path("/usr/bin/waffled").exists() and not Path("/usr/bin/waffle-client").exists() and not Path("/usr/lib/systemd/user/waffled.service").exists(), "Package removal left managed executable/unit files.")
+        native.require(command(["pacman", "-Q", "waffle-foundation"], ok=False, capture_output=True).returncode != 0, "Removed package still registered.")
+        unit("daemon-reload")
+        command(["loginctl", "disable-linger", "waffle"])
+        observations["pacman_removal"] = "passed"
+        report["status"] = "passed"
+        return 0
+    except (native.ValidationError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        report["error"] = str(error)
+        command(["journalctl", "--no-pager", "-n", "80"], ok=False)
+        return 1
+    finally:
+        print(MARKER + json.dumps(report, separators=(",", ":")), flush=True)
+        subprocess.run(["systemctl", "poweroff"], check=False, timeout=30)
+
+
+def outer(archive: Path, upgrade: Path | None = None) -> int:
+    require_container()
+    native.require(archive.is_file() and archive.name.endswith(".pkg.tar.zst"), "Supply a local development package archive.")
+    native.require(upgrade is None or (upgrade.is_file() and upgrade.name.endswith(".pkg.tar.zst")), "Supply a second local development package for upgrade testing.")
+    # Keep downloads outside the test user's private home so pacman's separate
+    # download UID can traverse the path without weakening home permissions.
+    workspace = Path("/var/tmp/waffle-vm-tests") / dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    # libalpm's unprivileged downloader needs traversal during provisioning.
+    # Every run gets a fresh directory; partially provisioned roots are preserved.
+    workspace.mkdir(mode=0o755, parents=True)
+    print(f"VM evidence directory: {workspace}", flush=True)
+    checkpoint = ROOT / ".local/prepared-vm-root.json"
+    if checkpoint.exists():
+        native.require(not checkpoint.is_symlink() and checkpoint.stat().st_uid == 0 and not checkpoint.stat().st_mode & 0o022, "Unsafe prepared-root checkpoint.")
+        saved = json.loads(checkpoint.read_text())
+        rootfs = Path(saved["root"]).resolve(strict=True)
+        native.require(rootfs.name == "root" and rootfs.parent.parent == Path("/var/tmp/waffle-vm-tests") and rootfs.stat().st_uid == 0, "Prepared root is outside disposable test storage.")
+        native.require(saved["kernel_sha256"] == hashlib.sha256(next(Path("/usr/lib/modules").glob("*/vmlinuz")).read_bytes()).hexdigest(), "Prepared-root kernel differs from the test image.")
+        # A root template is never booted: only an image populated from it is.
+        # Retain reports while reclaiming an exact superseded failed-test disk.
+        previous = rootfs.parent / "root.ext4"
+        previous_report = rootfs.parent / "validation.json"
+        if previous.exists() and previous_report.exists() and json.loads(previous_report.read_text())["status"] == "failed":
+            native.require(stat.S_ISREG(previous.lstat().st_mode) and previous.stat().st_uid == 10001, "Unsafe superseded disk path.")
+            previous.unlink()
+    else:
+        rootfs = workspace / "root"
+        rootfs.mkdir()
+        for name in ("var/lib/pacman", "var/cache/pacman/pkg", "dev", "proc", "sys", "run", "tmp"):
+            (rootfs / name).mkdir(parents=True, exist_ok=True)
+        (rootfs / "tmp").chmod(0o1777)
+        os.mknod(rootfs / "dev/null", stat.S_IFCHR | 0o666, os.makedev(1, 3))
+        # Container preservation rules must not omit the new guest's config.
+        provision_config = workspace / "pacman-provision.conf"
+        provision_config.write_text("\n".join(line for line in Path("/etc/pacman.conf").read_text().splitlines() if not (line.lstrip().startswith("NoExtract") and ("etc/pacman.conf" in line or "etc/pacman.d/mirrorlist" in line))) + "\n")
+        command(["pacman", "--config", str(provision_config), "--root", str(rootfs), "--dbpath", str(rootfs / "var/lib/pacman"), "--cachedir", "/var/cache/pacman/pkg", "--gpgdir", "/etc/pacman.d/gnupg", "-Sy", "--noconfirm", "base", "linux", "python"], timeout=900)
+        command(["chroot", str(rootfs), "systemd-sysusers"])
+        (rootfs / "etc/waffle-empty-skel").mkdir()
+        for user, uid in (("waffle", 10001), ("other", 10002)):
+            command(["chroot", str(rootfs), "useradd", "--create-home", "--skel", "/etc/waffle-empty-skel", "--uid", str(uid), user])
+    native.require((rootfs / "etc/pacman.conf").is_file() and (rootfs / "etc/pacman.d/mirrorlist").is_file(), "Guest package-manager configuration was not installed.")
+    tests = rootfs / "opt/waffle-tests"
+    tests.mkdir(parents=True, exist_ok=True)
+    for name in ("validate_arch.py", "validate_system.py", "probe_peer.py"):
+        shutil.copyfile(ROOT / "scripts" / name, tests / name)
+    shutil.copyfile(archive, tests / "package.pkg.tar.zst")
+    (tests / "package.sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "\n")
+    if upgrade is not None:
+        shutil.copyfile(upgrade, tests / "upgrade.pkg.tar.zst")
+        (tests / "upgrade.pkg.tar.sha256").write_text(hashlib.sha256(upgrade.read_bytes()).hexdigest() + "\n")
+    unit_path = rootfs / "etc/systemd/system/waffle-validation.service"
+    unit_path.write_text("[Unit]\nDescription=Disposable Waffle validation\nWants=systemd-logind.service\nAfter=systemd-logind.service\n[Service]\nType=oneshot\nExecStart=/usr/bin/python -u /opt/waffle-tests/validate_system.py --guest\nTimeoutStartSec=600\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
+    wants = rootfs / "etc/systemd/system/multi-user.target.wants"
+    wants.mkdir(parents=True, exist_ok=True)
+    if not (wants / unit_path.name).exists():
+        (wants / unit_path.name).symlink_to("../" + unit_path.name)
+    (rootfs / "etc/machine-id").write_text("")
+    (rootfs / "etc/hostname").write_text("waffle-validation\n")
+    kernel = next(Path("/usr/lib/modules").glob("*/vmlinuz"))
+    shutil.copyfile(kernel, workspace / "vmlinuz")
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint.write_text(json.dumps({"root": str(rootfs), "kernel_sha256": hashlib.sha256(kernel.read_bytes()).hexdigest()}) + "\n")
+    config = workspace / "mkinitcpio.conf"
+    config.write_text('MODULES=(virtio_pci virtio_blk ext4)\nBINARIES=()\nFILES=()\nHOOKS=(base udev modconf block filesystems)\nCOMPRESSION="zstd"\n')
+    command(["mkinitcpio", "-c", str(config), "-k", kernel.parent.name, "-g", str(workspace / "initramfs.img")], timeout=180)
+    (workspace / "initramfs.img").chmod(0o644)
+    disk = workspace / "root.ext4"
+    with disk.open("xb") as output:
+        output.truncate(3 * 1024 ** 3)
+    command(["mke2fs", "-q", "-t", "ext4", "-F", "-d", str(rootfs), str(disk)], timeout=180)
+    for path in (workspace, disk):
+        os.chown(path, 10001, 10001)
+    workspace.chmod(0o700)
+    # Drop supplementary groups and IDs before emulation. TCG needs no /dev/kvm,
+    # host device, privileged container, bind mount, network or forwarded port.
+    with (workspace / "serial.log").open("wb") as log:
+        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "1024", "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", "root=/dev/vda rw console=ttyS0 panic=-1 waffle.validation=1 systemd.show_status=1", "-drive", f"file={disk},format=raw,if=virtio"], timeout=900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
+    serial = (workspace / "serial.log").read_text(errors="replace")
+    records = [line.split(MARKER, 1)[1] for line in serial.splitlines() if MARKER in line]
+    native.require(result.returncode == 0 and len(records) == 1, "VM did not complete exactly one validation report; inspect serial.log.")
+    report = json.loads(records[0])
+    report["qemu"] = command(["qemu-system-x86_64", "--version"], capture_output=True, text=True).stdout.strip()
+    (workspace / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2), flush=True)
+    return 0 if report["status"] == "passed" else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--guest", action="store_true")
+    target.add_argument("--package", type=Path)
+    parser.add_argument("--upgrade", type=Path, help="Optional second reviewed local package, for real version-upgrade testing.")
+    args = parser.parse_args()
+    try:
+        if args.guest:
+            native.require(args.upgrade is None, "Guest package paths are fixed by the outer runner.")
+            return guest()
+        return outer(args.package.resolve(), args.upgrade.resolve() if args.upgrade else None)
+    except (native.ValidationError, OSError, ValueError, StopIteration, subprocess.SubprocessError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

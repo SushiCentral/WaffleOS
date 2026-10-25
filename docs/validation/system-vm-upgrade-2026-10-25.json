@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "kernel": "7.2.11-arch1-1",
+    "package_sha256": "a6fc29a55843455d95fd29f1e6723052ba7d44d4ed17f15c800fcc88f76d65a1",
+    "install_no_automatic_start_or_enable": "passed",
+    "default_user_service_health": "passed",
+    "tcg_read_deadlines": {
+      "backend_ms": 15000,
+      "request_ms": 40000,
+      "product_defaults_changed": false
+    },
+    "installed_systemd_user_service_and_reads": "passed",
+    "ordinary_uid_no_new_privileges_seccomp": "passed",
+    "real_other_user_and_root_denied": "passed",
+    "external_database_lock_preserved": "passed (read only; no active transaction simulated)",
+    "package_upgrade": {
+      "from": "0.1.0",
+      "to": "0.1.1",
+      "sha256": "c97b1fb30c5178079689552c8ef7253d553dead50fd84c890048bb3a289bba65",
+      "automatic_restart": false
+    },
+    "enable_restart_stop_start_disable_and_reinstall": "passed",
+    "pacman_removal": "passed"
+  },
+  "limitations": [
+    "Direct-kernel QEMU boot, ext4 test disk: no GRUB, Btrfs recovery, desktop, installer or distribution upgrade validation.",
+    "Local development archive uses normal pacman local-file policy; it is not a signed release repository."
+  ],
+  "versions": {
+    "pacman": ".--.                  Pacman v7.1.0 - libalpm v16.0.1\n/ _.-' .-.  .-.  .-.   Copyright (C) 2006-2025 Pacman Development Team\n\\  '-. '-'  '-'  '-'   Copyright (C) 2002-2006 Judd Vinet\n '--'\n                       This program may be freely redistributed under\n                       the terms of the GNU General Public License.",
+    "systemctl": "systemd 262 (262.1-1-arch)\n+PAM +AUDIT -SELINUX +APPARMOR -IMA +IPE +SMACK +SECCOMP +GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 +KMOD +LIBCRYPTSETUP +LIBCRYPTSETUP_PLUGINS +LIBFDISK +PCRE2 +PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD +BPF_FRAMEWORK +BTF +XKBCOMMON +UTMP +LIBARCHIVE"
+  },
+  "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers"
+}

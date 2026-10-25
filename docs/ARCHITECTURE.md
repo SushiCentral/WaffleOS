@@ -1,0 +1,125 @@
+# Current architecture
+
+```text
+waffle-client diagnostic CLI / future Qt clients
+    -> waffle-client typed API
+    -> Linux per-user Unix socket (API v1)
+    -> waffled: kernel credentials, validation, typed read dispatch
+    -> waffle-package-engine: one bounded read slot, providers
+    -> fixed /usr/bin/pacman or /usr/bin/flatpak argv invocation
+```
+
+This is an unprivileged development service. The future root system service and
+its OS authorization policy are not implemented. All privileged operations fail
+by being unrepresentable in the operation enum; unknown operations are rejected.
+
+## Crate boundaries
+
+| Crate | Actual responsibility |
+| --- | --- |
+| waffle-core | Stable error codes, build version, Linux private-runtime checks |
+| waffle-config | Strict TOML loading and validation |
+| waffle-logging | Explicit-level structured JSON stderr logging |
+| waffle-system-api | Wire types, package value types, validation, bounded framing |
+| waffle-package-engine | Provider boundary, read coordination, native adapters, injectable runners |
+| waffle-client | Typed authenticated Linux client plus diagnostic CLI |
+| waffled | Dispatcher, bounded Linux listener, signal shutdown |
+
+Package values live in the API crate so clients do not depend on process/provider
+implementation. There is no event bus, transaction framework, or empty future
+feature crate. Unit tests live with their crates; native integration tests live
+under the package-engine crate rather than a disconnected root tests directory.
+
+## Discovery and lifecycle
+
+The socket is `$XDG_RUNTIME_DIR/waffle/waffled.sock`. The login session must supply
+an absolute, canonical XDG runtime directory owned by the current non-root UID
+with permissions exactly 0700. The service creates only its 0700 child, refuses
+symlinks, binds a 0600 socket, and never replaces an existing path. It refuses
+root and set-ID execution. Both ends verify kernel peer credentials; the service
+accepts only its owner UID. No TCP or Windows fallback is provided.
+
+SIGINT/SIGTERM stop acceptance and cancel/drain connection tasks. Dropped native
+process futures use Tokio kill-on-drop. Normal exit removes only the same socket
+inode/device that the service created. A crash can leave a stale socket; cleanup
+is deliberately manual after verifying the process has stopped. The private
+directory remains. See DEVELOPMENT for recovery instructions.
+
+## Wire protocol v1
+
+UTF-8 JSON, one newline-terminated request and response per connection. Request
+limit: 16 KiB including newline. Response limit: 1 MiB including newline. No
+streaming, multiplexing, progress events, subscriptions, or unsolicited messages.
+Binary version `0.1.0` is separate from protocol version `1`.
+
+```json
+{"version":1,"id":42,"operation":{"type":"search","query":{"query":"bash","source":"system"}}}
+```
+
+Operations are `health`, `system_info`, `search`, and `metadata`. Metadata
+requires `source` and `id`. Search source may be `system`, `flatpak`, or null.
+Unknown envelope/operation fields are rejected. Version is checked before
+operation decoding; unsupported operations return `unsupported_operation`.
+Malformed/invalid/unauthenticated frames have a null response ID. A successfully
+decoded request gets the original ID even if its backend fails.
+
+```json
+{"version":1,"id":42,"outcome":{"status":"ok","data":{"type":"health","version":"0.1.0","mutations_enabled":false}}}
+```
+
+```json
+{"version":1,"id":null,"outcome":{"status":"error","error":{"code":"malformed_request","message":"The request must be a valid versioned JSON message."}}}
+```
+
+Stable error codes are `invalid_input`, `malformed_request`,
+`unsupported_version`, `unsupported_operation`, `unauthorized`,
+`backend_unavailable`, `backend_failure`, `timeout`, `not_found`, `busy`, and `io`.
+Clients should use codes, never parse summaries. A whole-connection deadline or
+connection-limit exhaustion can close the socket without a response; the client
+returns a bounded transport/timeout error. Protocol changes require a new version
+when existing clients cannot safely decode them.
+
+## Package reads
+
+The engine admits one package request at a time; conflicts return `busy` rather
+than building an unbounded queue. Health/system-info remain independent. This
+read gate is not a system-wide pacman transaction lock. There are no mutations
+and no transaction coordination claims.
+
+## Development packaging
+
+A local source bundle generates an x86-64 `waffle-foundation` PKGBUILD with an
+actual source checksum. makepkg builds/tests the release binaries, collects
+target dependency and Rust standard-library notices, then stages binaries, docs
+and an opt-in user unit into its package root. Validation inspects the resulting
+archive and runs those packaged binaries directly in a temporary private runtime.
+No package installation or service enablement occurs. See packaging/README.md
+and ADR-0005. Offline unit verification does not establish manager startup or
+runtime enforcement of the unit restrictions.
+
+Pacman searches are literal text escaped for POSIX extended regex and passed
+after `--`. Metadata IDs include repository/name. Sync databases are read without
+refresh. Native adapters are enabled only when `/etc/os-release` identifies Arch.
+Search reports installed markers; metadata installation state is null. A pacman
+metadata exit failure is conservatively `backend_failure`, since exit 1 alone
+does not prove a missing package.
+
+Flatpak is disabled by default. A validated configured name selects one existing
+default **system** remote. `remote-ls --cached --app` supplies explicit full columns;
+search is filtered locally, metadata matches an exact application/arch/branch.
+Installation state is null. This is basic catalog metadata, not AppStream-rich
+details. Cached mode can be stale and may still access a remote; no promise of
+offline operation is made. User remotes and alternate installations are deferred.
+
+At most 100 results are returned in deterministic source/ID order, with a
+`truncated` flag. A mixed-source search reports failures per source, even if
+every source fails; a selected-source search returns its failure directly.
+Control characters, invalid IDs, excessive field lengths, malformed tables,
+non-UTF-8 output, output over 4 MiB stdout/64 KiB stderr, unsuccessful exits and
+timeouts produce structured errors. Raw backend stderr never crosses the API.
+
+Backend contracts were checked against the [pacman manual](https://man.archlinux.org/man/pacman.8.en)
+and [Flatpak command reference](https://docs.flatpak.org/en/latest/flatpak-command-reference.html).
+Pacman formatting, native process limits, Unix socket behavior and the actual
+client/daemon read path passed in the non-root Arch container on 21 October 2026.
+Flatpak live formatting and full Arch VM behavior remain unverified. See TESTING.

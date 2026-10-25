@@ -1,0 +1,101 @@
+# Security model and open gaps
+
+## Implemented boundary
+
+This slice is read-only and runs as the login user. It does not claim production
+system-service security. Kernel Unix-socket credentials establish identity;
+message fields can never assert a username, PID, UID, executable, or command.
+Each dispatched operation requires the same non-root UID as the service owner.
+Missing credentials, other users, root operation and set-ID execution fail closed.
+
+The client validates runtime/socket ownership and permissions and checks the
+server's kernel UID. The server checks every connection's credentials before
+decoding requests, and checks again at dispatch. Runtime parents and the Waffle
+child must be private 0700 directories. The socket is 0600. Root-controlled
+ancestors such as `/run` remain part of the normal OS trust boundary.
+
+## Threats addressed
+
+- Cross-user IPC access: private directories/socket plus OS credentials.
+- Malformed/oversized input: bounded reads, strict schemas, validation, deadlines.
+- Shell/option injection: typed read operations, fixed absolute executables,
+  argv arrays, `--`, conservative IDs and literal regex escaping. No shell exists.
+- Backend abuse: one admitted package read, bounded connections, bounded pipes,
+  timeout, explicit process failure, dedicated subprocess groups and cancellation
+  guards. Native tests cover timeout, output overflow and aborted requests with
+  a real spawned descendant.
+- Hostile catalog output: control-character and size checks, strict field shapes,
+  identity validation, plain-text values. Future GUIs must escape text as text.
+- Sensitive diagnostics: lifecycle-only JSON logs, no payload, search term, argv,
+  hostname, username, backend output, authentication material, or filesystem path
+  in ordinary logs/errors. Configuration parse errors do not echo file contents.
+- Unsafe cleanup: existing paths never replaced; cleanup checks socket inode and
+  device. Stale sockets are not automatically removed.
+
+Backend process environments are cleared, then restore only fixed PATH/locale
+and HOME/XDG data/config/runtime paths needed by the user session. User-configured
+repositories and remote data are still untrusted content. Origin labels identify
+configuration and do not certify publisher trust. No AUR/repository enabling,
+signature bypass, install flags, silent elevation, or arbitrary writes exist.
+
+## Explicit limitations / not tested
+
+- Linux peer credentials, private filesystem paths, signals/cleanup, native pipe
+  limits and process timeout handling passed in an ordinary-user Arch container
+  under WSL2. A real different-user denial test, full process-tree cancellation,
+  systemd sessions and VM lifecycle remain unverified.
+- Same-UID processes share a trust domain; this cannot defend a user against a
+  malicious process already running as that same user. Private path checks do
+  not provide an openat-based race-free sandbox against that user or root.
+- Credential checking identifies the user, not a specific signed executable.
+- Each backend starts in a dedicated process group. While the leader remains
+  owned, timeout, output failure and future cancellation kill that group before
+  dropping/reaping the leader. Native tests prove both a leader and its child
+  stop running. This is not arbitrary process-tree supervision: a descendant
+  that deliberately detaches or outlives a reaped leader needs cgroup ownership.
+  Future mutations still require transaction-aware cancellation and recovery.
+- Pacman reads may race external package/database activity and return errors.
+  There is no global database lock or recovery contract here.
+- Flatpak cached mode prefers local data, but may contact a configured server or
+  write normal metadata caches. No telemetry is implemented; this is not a
+  promise that upstream tools never use the network.
+  A signed local file repository produced real CLI output on Flatpak 1.18.4,
+  but did not populate the per-user summary cache required by `--cached`.
+  That native integration attempt failed safely; public/HTTP catalog behavior
+  remains unverified. The production service never adds or refreshes remotes.
+- CLI table parsers need recorded live fixtures across supported backend versions.
+  Strict rejection may turn unfamiliar valid output into a safe failure.
+- No polkit policy, privileged helper, cross-user API, mutation approval, transaction
+  queue, bootable rollback, service hardening audit, fuzzing or VM security review.
+  A per-user unit now ships with conservative restrictions and offline syntax
+  validation; actual systemd startup/enforcement still needs VM verification.
+- Cargo.lock records versions; it is not a dependency security audit. Original
+  Waffle code uses Apache 2.0. Dependency/component license obligations remain
+  separate and must be inventoried before binary/image redistribution.
+
+## Staged development package
+
+The local recipe installs only into makepkg's temporary package root. It never
+requests sudo, alters the host package database or enables a service. The package
+contains a user unit, with no root unit, install hooks, presets or wants-links.
+The daemon retains runtime-directory validation and inode-checked cleanup.
+No-new-privileges and process restrictions are requested by the unit; no claim
+is made that static verification establishes their runtime enforcement.
+
+Source bundles have an explicit file/directory allowlist and actual checksum;
+private `.local` data, Git state, build outputs and environment files are excluded.
+They still capture current eligible uncommitted source, so review before sharing.
+Arch package output is unsigned development material, not a release channel.
+The dependency collector records selected license expressions and copies upstream
+notices with hashes, including Rust standard-library notices. It fails on new
+unreviewed expressions or missing/tampered notices. This is a concrete inventory,
+not a complete legal or supply-chain audit, and system/OS-image obligations remain.
+
+## Before allowing mutations
+
+Keep a narrow root-owned helper separate from the per-user reader. Select and
+test Linux OS authorization (for example polkit) for each typed action; bind
+approval to the authenticated caller and exact action. Add system-wide transaction
+coordination, package verification, explicit progress/cancellation semantics,
+external-lock behavior and Arch VM integration tests before adding install/remove
+API variants. AI and GUI code must consume that same authorized typed boundary.

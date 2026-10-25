@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Per-user reader only. Install to /usr/lib/systemd/user, never system/.
+[Unit]
+Description=Waffle Foundation read-only service
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/waffled
+Environment=XDG_RUNTIME_DIR=%t
+UMask=0077
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+KillMode=control-group
+TimeoutStopSec=10s
+Restart=no
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

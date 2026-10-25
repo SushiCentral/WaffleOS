@@ -1,0 +1,75 @@
+# Waffle Foundation — development package
+
+This package supplies an ordinary-user read-only daemon and diagnostic client.
+There are no install/remove/update API operations, GUI or AI features yet.
+
+## Start and inspect
+
+In an ordinary Arch login session, after the package has been installed:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user start waffled.service
+waffle-client health
+waffle-client system-info
+waffle-client search system bash
+waffle-client metadata system core/bash
+```
+
+Run user commands without sudo. Do not run waffled as root. Package installation
+does not start or enable it. If service startup has been verified in your VM,
+optional login enablement is `systemctl --user enable waffled.service`.
+Service startup through an actual user manager is not established by static unit
+verification or a direct daemon run. No lingering is required.
+
+The default disables Flatpak and only reads existing pacman databases. An origin
+label is not a publisher-trust endorsement. Search can report explicit partial
+provider failures. Flatpak cached mode may access its selected remote.
+
+## Explicit optional configuration
+
+Copy `waffled.toml.example` from this documentation directory to your own
+`~/.config/waffle/waffled.toml` after creating that directory. To enable Flatpak,
+name only an existing default system remote. Waffle never adds one automatically.
+
+Run `systemctl --user edit waffled.service` and enter:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/waffled --config %h/.config/waffle/waffled.toml
+```
+
+Then run `systemctl --user daemon-reload` and `systemctl --user restart waffled.service`.
+Invalid or missing explicitly selected config stops startup; it never silently
+falls back. User config cannot enable privileged operations.
+
+## Stop and remove
+
+```sh
+systemctl --user disable --now waffled.service
+sudo pacman -R waffle-foundation
+systemctl --user daemon-reload
+```
+
+The pacman command changes the machine and needs your approval/privileges. It is
+not run by Waffle. Dependencies are retained. User configuration and drop-ins
+are not package-owned and are not removed automatically.
+
+The socket is `$XDG_RUNTIME_DIR/waffle/waffled.sock`, beneath verified private
+0700 directories with mode 0600. Normal shutdown removes its own matching socket.
+If a crash leaves a stale socket, establish that your previous daemon has stopped,
+inspect only this exact socket's ownership/type in your private directory, then
+remove that socket alone. Never delete a complete XDG runtime tree. There is no
+automatic restart/recursive runtime cleanup.
+
+## Security and notices
+
+The boundary authenticates users, not individual applications. Same-user malicious
+processes share trust. No privileged helper or mutation authorization exists.
+See `SECURITY.md`, installed beside the usage notes, for remaining limitations.
+
+Original Waffle code/documentation use Apache 2.0. The package's project license,
+NOTICE, dependency inventory and upstream texts are under
+`/usr/share/licenses/waffle-foundation/`. Third-party sources retain their own
+terms. The local build has no signature and is not a production release.

@@ -1,0 +1,8 @@
+# Safe unprivileged read-only development settings.
+log_level = "info"
+backend_timeout_ms = 5000
+request_timeout_ms = 15000
+max_connections = 8
+
+# Select only a system remote you have already configured. This never adds one.
+# flatpak_remote = "flathub"

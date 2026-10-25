@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use tokio::io::{AsyncWriteExt, BufReader};
+use waffle_package_engine::{
+    NativeProvider, Task,
+    process::{CommandRunner, ReadCommand},
+};
+use waffle_system_api::{API_VERSION, Operation, Outcome, Request, packages::PackageSource};
+
+struct Fixture;
+impl CommandRunner for Fixture {
+    fn run(&self, command: ReadCommand) -> Task<'_, String> {
+        Box::pin(async move {
+            match command {
+                ReadCommand::PacmanSearch { .. } => Ok("core/bash 5.3-1\n    GNU shell\n".into()),
+                ReadCommand::PacmanMetadata { .. } => Ok(
+                    "Repository : core\nName : bash\nVersion : 5.3-1\nDescription : GNU shell\n"
+                        .into(),
+                ),
+                _ => Err(WaffleError::new(
+                    ErrorCode::BackendUnavailable,
+                    "Fixture source unavailable.",
+                )),
+            }
+        })
+    }
+}
+fn service() -> Result<Arc<Service>> {
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(Arc::new(Fixture)))])?;
+    Ok(Arc::new(Service::new(Arc::new(engine), 1000)))
+}
+
+#[tokio::test]
+async fn read_only_vertical_slice_over_framed_transport()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    for operation in [
+        Operation::Health {},
+        Operation::SystemInfo {},
+        Operation::Search {
+            query: waffle_system_api::packages::PackageQuery {
+                query: "bash".into(),
+                source: Some(PackageSource::System),
+            },
+        },
+        Operation::Metadata {
+            source: PackageSource::System,
+            id: "core/bash".into(),
+        },
+    ] {
+        let service = service()?;
+        let (client, server) = tokio::io::duplex(65536);
+        let task = tokio::spawn(async move { service.serve_one(server, Some(1000)).await });
+        let mut client = BufReader::new(client);
+        write_frame(
+            client.get_mut(),
+            &Request {
+                version: API_VERSION,
+                id: 42,
+                operation: operation.clone(),
+            },
+            MAX_REQUEST_BYTES,
+        )
+        .await?;
+        let response: Response =
+            serde_json::from_slice(&read_frame(&mut client, MAX_RESPONSE_BYTES).await?)?;
+        assert_eq!(response.id, Some(42));
+        let Outcome::Ok { data } = response.outcome else {
+            return Err("Unexpected service failure".into());
+        };
+        match (operation, data) {
+            (Operation::Search { .. }, Data::Search { results }) => {
+                assert_eq!(results.candidates[0].id, "core/bash")
+            }
+            (Operation::Metadata { .. }, Data::Metadata { package }) => {
+                assert_eq!(package.name, "bash")
+            }
+            (
+                Operation::Health {},
+                Data::Health {
+                    mutations_enabled, ..
+                },
+            ) => assert!(!mutations_enabled),
+            (Operation::SystemInfo {}, Data::SystemInfo { architecture, .. }) => {
+                assert!(!architecture.is_empty())
+            }
+            _ => return Err("Mismatched response type".into()),
+        }
+        task.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn authorization_precedes_decoding_and_root_is_refused() -> Result<()> {
+    let service = service()?;
+    for uid in [None, Some(0), Some(1001)] {
+        let response = service.handle(b"malformed", uid).await;
+        assert!(matches!(
+            response.outcome,
+            Outcome::Error {
+                error: WaffleError {
+                    code: ErrorCode::Unauthorized,
+                    ..
+                }
+            }
+        ));
+    }
+    let root = Service::new(Arc::new(PackageEngine::new(vec![])?), 0);
+    assert!(root.authorize(Some(0)).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_oversized_and_unavailable_requests_are_structured()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let service = service()?;
+    for frame in [b"not-json".to_vec(), vec![b'x'; MAX_REQUEST_BYTES + 1],
+        br#"{"version":1,"id":1,"operation":{"type":"install"}}"#.to_vec(),
+        br#"{"version":99,"id":1,"operation":{"type":"health"}}"#.to_vec(),
+        br#"{"version":1,"id":1,"operation":{"type":"metadata","source":"flatpak","id":"org.test.App/x86_64/stable"}}"#.to_vec()] {
+        assert!(matches!(service.handle(&frame, Some(1000)).await.outcome, Outcome::Error { .. }));
+    }
+    let (mut client, server) = tokio::io::duplex(65536);
+    let task = tokio::spawn(async move { service.serve_one(server, Some(1000)).await });
+    client.write_all(&vec![b'x'; MAX_REQUEST_BYTES + 1]).await?;
+    let response = read_frame(&mut BufReader::new(client), MAX_RESPONSE_BYTES).await?;
+    assert!(matches!(
+        serde_json::from_slice::<Response>(&response)?.outcome,
+        Outcome::Error {
+            error: WaffleError {
+                code: ErrorCode::InvalidInput,
+                ..
+            }
+        }
+    ));
+    task.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_connection_deadline_is_enforceable() -> Result<()> {
+    let service = service()?;
+    let (_client, server) = tokio::io::duplex(64);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_millis(20),
+        service.serve_one(server, Some(1000)),
+    )
+    .await;
+    assert!(result.is_err());
+    Ok(())
+}

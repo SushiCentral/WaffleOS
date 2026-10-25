@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Version-one read-only protocol shared by daemon and clients.
+pub mod framing;
+pub mod packages;
+
+use packages::{PackageCandidate, PackageQuery, PackageSource, SearchResults, validate_id};
+use serde::{Deserialize, Serialize};
+use waffle_core::{ErrorCode, Result, WaffleError};
+
+/// Protocol version. Unknown versions fail before dispatch.
+pub const API_VERSION: u16 = 1;
+/// Maximum request frame size including newline.
+pub const MAX_REQUEST_BYTES: usize = 16384;
+/// Maximum response frame size including newline.
+pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// One request per connection. No caller identity comes from this message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Protocol version, independent of the binary version.
+    pub version: u16,
+    /// Correlation number chosen by the caller.
+    pub id: u64,
+    /// An explicitly allowlisted read operation.
+    pub operation: Operation,
+}
+
+/// Mutation variants intentionally do not exist.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operation {
+    /// Check readiness and supported capabilities.
+    Health {},
+    /// Return architecture, OS family, and build version, without host identifiers.
+    SystemInfo {},
+    /// Search configured package sources.
+    Search {
+        /// Validated literal search text.
+        query: PackageQuery,
+    },
+    /// Read metadata for an exact source-specific identifier.
+    Metadata {
+        /// Package source.
+        source: PackageSource,
+        /// Repository/name or Flatpak application/architecture/branch.
+        id: String,
+    },
+}
+
+impl Request {
+    /// Validate before dispatch, including when constructed without JSON.
+    pub fn validate(&self) -> Result<()> {
+        if self.version != API_VERSION {
+            return Err(WaffleError::new(
+                ErrorCode::UnsupportedVersion,
+                "This API version is not supported.",
+            ));
+        }
+        match &self.operation {
+            Operation::Search { query } => query.validate(),
+            Operation::Metadata { source, id } => validate_id(*source, id),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Decode without echoing untrusted input or decoder diagnostics.
+pub fn decode_request(frame: &[u8]) -> Result<Request> {
+    // Decode the envelope first, so a future operation under a future version
+    // returns UnsupportedVersion rather than a misleading malformed error.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope {
+        version: u16,
+        id: u64,
+        operation: serde_json::Value,
+    }
+    if frame.len() >= MAX_REQUEST_BYTES {
+        return Err(WaffleError::new(
+            ErrorCode::InvalidInput,
+            "The request is too large.",
+        ));
+    }
+    let envelope: Envelope = serde_json::from_slice(frame).map_err(|_| malformed())?;
+    if envelope.version != API_VERSION {
+        return Err(WaffleError::new(
+            ErrorCode::UnsupportedVersion,
+            "This API version is not supported.",
+        ));
+    }
+    let operation = serde_json::from_value(envelope.operation).map_err(|_| {
+        WaffleError::new(
+            ErrorCode::UnsupportedOperation,
+            "Unknown operation or invalid operation fields.",
+        )
+    })?;
+    let request = Request {
+        version: envelope.version,
+        id: envelope.id,
+        operation,
+    };
+    request.validate()?;
+    Ok(request)
+}
+
+/// Stable malformed-wire error.
+pub fn malformed() -> WaffleError {
+    WaffleError::new(
+        ErrorCode::MalformedRequest,
+        "The request must be a valid versioned JSON message.",
+    )
+}
+
+/// Typed response with exactly one success value or error.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Response {
+    /// Server protocol version.
+    pub version: u16,
+    /// Correlation ID, or none when decoding/authentication failed.
+    pub id: Option<u64>,
+    /// Tagged result.
+    pub outcome: Outcome,
+}
+
+impl Response {
+    /// Build a successful response.
+    pub fn success(id: u64, data: Data) -> Self {
+        Self {
+            version: API_VERSION,
+            id: Some(id),
+            outcome: Outcome::Ok { data },
+        }
+    }
+    /// Build a failure without leaking implementation diagnostics.
+    pub fn failure(id: Option<u64>, error: WaffleError) -> Self {
+        Self {
+            version: API_VERSION,
+            id,
+            outcome: Outcome::Error { error },
+        }
+    }
+}
+
+/// Wire result discriminant.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Outcome {
+    /// Operation succeeded, possibly with explicit per-provider search errors.
+    Ok {
+        /// Result data.
+        data: Data,
+    },
+    /// Operation failed.
+    Error {
+        /// Safe error.
+        error: WaffleError,
+    },
+}
+
+/// Read-only response payloads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Data {
+    /// Readiness and capabilities.
+    Health {
+        /// Foundation version.
+        version: String,
+        /// Always false in this slice.
+        mutations_enabled: bool,
+    },
+    /// Harmless compile-time platform information; no hostname, username, or paths.
+    SystemInfo {
+        /// Target operating system.
+        os: String,
+        /// Target architecture.
+        architecture: String,
+        /// Foundation version.
+        version: String,
+    },
+    /// Search result with explicit partial failures.
+    Search {
+        /// Matches and provider diagnostics.
+        results: SearchResults,
+    },
+    /// Basic source metadata.
+    Metadata {
+        /// The exact selected candidate.
+        package: PackageCandidate,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protocol_validation() -> Result<()> {
+        let request = decode_request(br#"{"version":1,"id":7,"operation":{"type":"health"}}"#)?;
+        assert_eq!(request.id, 7);
+        for (input, code) in [
+            ("{}", ErrorCode::MalformedRequest),
+            ("not json", ErrorCode::MalformedRequest),
+            (
+                r#"{"version":2,"id":1,"operation":{"type":"future"}}"#,
+                ErrorCode::UnsupportedVersion,
+            ),
+            (
+                r#"{"version":1,"id":1,"operation":{"type":"install","id":"bash"}}"#,
+                ErrorCode::UnsupportedOperation,
+            ),
+            (
+                r#"{"version":1,"id":1,"operation":{"type":"health","username":"root"}}"#,
+                ErrorCode::UnsupportedOperation,
+            ),
+            (
+                r#"{"version":1,"id":1,"operation":{"type":"health"},"pid":1}"#,
+                ErrorCode::MalformedRequest,
+            ),
+        ] {
+            assert_eq!(
+                decode_request(input.as_bytes()).err().map(|e| e.code),
+                Some(code)
+            );
+        }
+        assert!(decode_request(&vec![b' '; MAX_REQUEST_BYTES]).is_err());
+        let response = Response::success(
+            7,
+            Data::Health {
+                version: "test".into(),
+                mutations_enabled: false,
+            },
+        );
+        let serialized = serde_json::to_vec(&response).map_err(|_| malformed())?;
+        let decoded: Response = serde_json::from_slice(&serialized).map_err(|_| malformed())?;
+        assert_eq!(decoded.id, Some(7));
+        Ok(())
+    }
+}
