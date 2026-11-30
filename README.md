@@ -8,7 +8,8 @@ it has no GUI, installer, AI integration, package mutation, or OS image yet.
 
 ## Clone and build
 
-You need stable Rust 1.94 or newer, Cargo, rustfmt, and Clippy. The first Cargo
+You need stable Rust 1.94 or newer, Cargo, rustfmt, and Clippy. Native Arch
+builds also need a C compiler and the libalpm headers from pacman. The first Cargo
 build needs network access to download locked dependencies. Install Rust with
 [rustup](https://rustup.rs/) and add the required components if they are missing:
 
@@ -50,13 +51,25 @@ In a second terminal, query it:
 ```sh
 cargo run --locked -p waffle-client -- health
 cargo run --locked -p waffle-client -- system-info
+cargo run --locked -p waffle-client -- installed
+cargo run --locked -p waffle-client -- updates
+cargo run --locked -p waffle-client -- upgrade-preview
 cargo run --locked -p waffle-client -- search system bash
 cargo run --locked -p waffle-client -- metadata system core/bash
 ```
 
 These commands read existing system databases and do not install or refresh
-packages. Flatpak support is disabled by default. To use it, configure the name
-of an existing system remote in your own config; WaffleOS never adds a remote.
+packages. The `installed` command lists up to 1,000 local Arch packages by name
+and version, with a flag if the list was truncated. The `updates` command shows
+installed and available versions from the existing cache. An empty result
+means the cache contains no newer versions.
+
+`upgrade-preview` resolves additions, upgrades, removals, and replacements
+against the same local data. Its result is advisory and can change as the
+package databases change.
+
+Flatpak support is disabled by default. To use it, configure the name of an
+existing system remote in your own config; WaffleOS never adds a remote.
 See [Development](docs/DEVELOPMENT.md) for config details and lifecycle guidance.
 
 On Windows, formatting, compilation, and portable tests are supported, but the
@@ -72,8 +85,11 @@ test the portable Rust workspace.
 | Versioned API and bounded request/response framing | Implemented |
 | Health, system information, package search/basic metadata | Implemented; native client/daemon and pacman reads pass in Arch container |
 | Linux Unix socket, same-user kernel credentials, private runtime directory | Implemented; socket, permissions and lifecycle checks pass |
-| pacman search/info and one existing system Flatpak remote | Partial: pacman verified natively; Flatpak cache integration remains unverified |
-| Install, remove, refresh, updates, installed-item listing | Planned; unavailable through this API |
+| pacman search/info and one existing system Flatpak remote | Native Arch checks passed for pacman and a signed synthetic Flatpak cache. Public Flatpak remotes remain unverified. |
+| Installed package listing | Implemented for the local Arch package database |
+| Available update listing | Reads cached Arch repository data, which may be stale |
+| Full-upgrade preview | Resolves cached Arch package metadata without applying the plan |
+| Install, remove, refresh, and apply updates | Planned; unavailable through this API |
 | Root system service, polkit authorization, package transactions | Planned |
 | Local Arch package and opt-in systemd user unit | Staged package validated; install/remove and user-manager startup untested |
 | ISO, Btrfs recovery, GRUB, Calamares, desktop branding | Planned |

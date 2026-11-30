@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Allowlisted process commands with fixed executable paths and bounded lifetime/output.
 use crate::Task;
+#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
 use waffle_config::valid_remote;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{PackageQuery, PackageSource, validate_id};
@@ -8,6 +10,10 @@ use waffle_system_api::packages::{PackageQuery, PackageSource, validate_id};
 /// Narrow backend command set; no executable or arbitrary option can arrive over IPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadCommand {
+    /// List installed packages from pacman's local database.
+    PacmanInstalled,
+    /// Compare installed packages with existing sync databases; never refresh them.
+    PacmanUpdates,
     /// Search cached pacman sync databases; never refresh them.
     PacmanSearch {
         /// Literal validated text, escaped as a POSIX extended regex.
@@ -29,6 +35,8 @@ impl ReadCommand {
     /// Produce a fixed binary and argument array after independent validation.
     pub fn invocation(&self) -> Result<(&'static str, Vec<String>)> {
         match self {
+            Self::PacmanInstalled => Ok(("/usr/bin/pacman", vec!["-Q".into()])),
+            Self::PacmanUpdates => Ok(("/usr/bin/pacman", vec!["-Qu".into()])),
             Self::PacmanSearch { literal } => {
                 PackageQuery {
                     query: literal.clone(),
@@ -96,6 +104,41 @@ mod tests {
         }
     }
 
+    const PACMAN_UPDATES_FIXTURE_SCRIPT: &str = "import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write(sys.argv[2]); sys.exit(int(sys.argv[3]))";
+
+    async fn pacman_updates_fixture(stdout: &str, stderr: &str, status: i32) -> Result<String> {
+        run_process(
+            "/usr/bin/python",
+            &[
+                "-c".into(),
+                PACMAN_UPDATES_FIXTURE_SCRIPT.into(),
+                stdout.into(),
+                stderr.into(),
+                status.to_string(),
+            ],
+            &ReadCommand::PacmanUpdates,
+            Duration::from_secs(2),
+        )
+        .await
+    }
+
+    const PREVIEW_FIXTURE_SCRIPT: &str = "import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write(sys.argv[2]); sys.exit(int(sys.argv[3]))";
+
+    async fn preview_fixture(stdout: &str, stderr: &str, status: i32) -> Result<String> {
+        run_preview_process(
+            Path::new("/usr/bin/python"),
+            &[
+                "-c".into(),
+                PREVIEW_FIXTURE_SCRIPT.into(),
+                stdout.into(),
+                stderr.into(),
+                status.to_string(),
+            ],
+            Duration::from_secs(2),
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn process_deadline_exit_status_and_execution_failures() {
         let timeout = run_process(
@@ -128,6 +171,97 @@ mod tests {
             denied.err().map(|e| e.code),
             Some(ErrorCode::BackendFailure)
         );
+    }
+
+    #[tokio::test]
+    async fn pacman_updates_empty_and_missing_database_statuses_are_distinct() -> Result<()> {
+        assert_eq!(pacman_updates_fixture("", "", 1).await?, "");
+        assert_eq!(
+            pacman_updates_fixture("", "error: no usable package repositories configured.\n", 1)
+                .await
+                .err()
+                .map(|error| error.code),
+            Some(ErrorCode::BackendUnavailable)
+        );
+        assert_eq!(
+            pacman_updates_fixture(
+                "",
+                "warning: database file for 'core' does not exist (use '-Sy' to download)\nwarning: database file for 'extra' does not exist (use '-Sy' to download)\n",
+                1
+            )
+            .await
+            .err()
+            .map(|error| error.code),
+            Some(ErrorCode::BackendUnavailable)
+        );
+        assert_eq!(
+            pacman_updates_fixture("", "error: invalid or corrupted database\n", 1)
+                .await
+                .err()
+                .map(|error| error.code),
+            Some(ErrorCode::BackendFailure)
+        );
+        assert_eq!(
+            pacman_updates_fixture(
+                "bash 5.3-1 -> 5.4-1\n",
+                "warning: database file for 'core' does not exist (use '-Sy' to download)\n",
+                0
+            )
+            .await
+            .err()
+            .map(|error| error.code),
+            Some(ErrorCode::BackendUnavailable)
+        );
+        assert_eq!(
+            pacman_updates_fixture(
+                "",
+                "warning: database file for 'core' does not exist (use '-Sy' to download)\nerror: database 'extra' is invalid or corrupted\n",
+                1
+            )
+            .await
+            .err()
+            .map(|error| error.code),
+            Some(ErrorCode::BackendFailure)
+        );
+        assert_eq!(pacman_updates_fixture("", "", 0).await?, "");
+        assert_eq!(
+            pacman_updates_fixture("update row\n", "warning: unexpected\n", 0)
+                .await
+                .err()
+                .map(|error| error.code),
+            Some(ErrorCode::BackendFailure)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upgrade_preview_exit_statuses_and_stderr_are_strict() {
+        assert_eq!(preview_fixture("plan", "", 0).await.as_deref(), Ok("plan"));
+        for (status, expected) in [
+            (20, ErrorCode::Busy),
+            (21, ErrorCode::BackendUnavailable),
+            (22, ErrorCode::ResolutionFailed),
+            (23, ErrorCode::BackendFailure),
+            (24, ErrorCode::BackendFailure),
+        ] {
+            assert_eq!(
+                preview_fixture("", "", status)
+                    .await
+                    .err()
+                    .map(|error| error.code),
+                Some(expected),
+                "unexpected mapping for helper exit {status}"
+            );
+        }
+        for (stdout, stderr, status) in [("plan", "warning", 0), ("", "diagnostic", 22)] {
+            assert_eq!(
+                preview_fixture(stdout, stderr, status)
+                    .await
+                    .err()
+                    .map(|error| error.code),
+                Some(ErrorCode::BackendFailure)
+            );
+        }
     }
 
     #[tokio::test]
@@ -236,6 +370,16 @@ mod tests {
 pub trait CommandRunner: Send + Sync {
     /// Run one allowlisted command. Implementations must never invoke a shell.
     fn run(&self, command: ReadCommand) -> Task<'_, String>;
+
+    /// Run the separately-built complete-upgrade resolver, with no caller input.
+    fn run_upgrade_preview(&self) -> Task<'_, String> {
+        Box::pin(async {
+            Err(WaffleError::new(
+                ErrorCode::BackendUnavailable,
+                "The upgrade preview helper is unavailable.",
+            ))
+        })
+    }
 }
 
 /// Native runner, disabled outside Linux.
@@ -277,11 +421,7 @@ impl CommandRunner for NativeRunner {
             let (program, args) = command.invocation()?;
             #[cfg(target_os = "linux")]
             {
-                let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-                if !release
-                    .lines()
-                    .any(|line| line == "ID=arch" || line == "ID=\"arch\"")
-                {
+                if !arch_host_available() {
                     return Err(WaffleError::new(
                         ErrorCode::BackendUnavailable,
                         "Native package adapters are enabled only on Arch Linux.",
@@ -299,36 +439,120 @@ impl CommandRunner for NativeRunner {
             }
         })
     }
+
+    fn run_upgrade_preview(&self) -> Task<'_, String> {
+        Box::pin(async move {
+            #[cfg(target_os = "linux")]
+            {
+                if !arch_host_available() {
+                    return Err(WaffleError::new(
+                        ErrorCode::BackendUnavailable,
+                        "The native upgrade preview is enabled only on Arch Linux.",
+                    ));
+                }
+                let program = preview_helper_path()?;
+                run_preview_process(&program, &[], self.timeout).await
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Err(WaffleError::new(
+                    ErrorCode::BackendUnavailable,
+                    "The native upgrade preview requires an Arch Linux development VM.",
+                ))
+            }
+        })
+    }
 }
 
 #[cfg(target_os = "linux")]
-async fn run_process(
-    program: &str,
+fn arch_host_available() -> bool {
+    std::fs::read_to_string("/etc/os-release")
+        .unwrap_or_default()
+        .lines()
+        .any(|line| line == "ID=arch" || line == "ID=\"arch\"")
+}
+
+#[cfg(target_os = "linux")]
+fn preview_helper_path() -> Result<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    if let Some(executable) = executable.as_ref()
+        && executable.file_name().is_some_and(|name| name == "waffled")
+    {
+        let directory = executable.parent().ok_or_else(preview_helper_unavailable)?;
+        let sibling = directory.join("waffle-upgrade-preview");
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+        // A packaged daemon must never fall back to a helper embedded from a
+        // builder's OUT_DIR, which may remain writable by a different user.
+        if executable == Path::new("/usr/bin/waffled") {
+            return Err(preview_helper_unavailable());
+        }
+    }
+
+    option_env!("WAFFLE_BUILT_PREVIEW_HELPER")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .ok_or_else(preview_helper_unavailable)
+}
+
+#[cfg(target_os = "linux")]
+fn preview_helper_unavailable() -> WaffleError {
+    WaffleError::new(
+        ErrorCode::BackendUnavailable,
+        "The native upgrade preview helper is unavailable.",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum BackendEnvironment {
+    PackageTools,
+    UpgradePreview,
+}
+
+#[cfg(target_os = "linux")]
+async fn supervise_process(
+    program: &Path,
     args: &[String],
-    operation: &ReadCommand,
     timeout: std::time::Duration,
-) -> Result<String> {
+    environment: BackendEnvironment,
+) -> Result<std::process::Output> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
+    let (stdout_limit, spawn_message, timeout_message) = match environment {
+        BackendEnvironment::PackageTools => (
+            4 * 1024 * 1024,
+            "Cannot start the package source tool.",
+            "The package source took too long to respond.",
+        ),
+        BackendEnvironment::UpgradePreview => (
+            1024 * 1024,
+            "Cannot start the upgrade preview helper.",
+            "The package resolver took too long to respond.",
+        ),
+    };
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    for name in [
-        "HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
+    if matches!(environment, BackendEnvironment::PackageTools) {
+        command.env("PATH", "/usr/bin:/bin");
+        for name in [
+            "HOME",
+            "XDG_RUNTIME_DIR",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
         }
     }
     let child = command.spawn().map_err(|error| {
@@ -337,7 +561,7 @@ async fn run_process(
         } else {
             ErrorCode::BackendFailure
         };
-        WaffleError::new(code, "Cannot start the package source tool.")
+        WaffleError::new(code, spawn_message)
     })?;
     let mut process = BackendProcess(child);
     let stdout = process.0.stdout.take().ok_or_else(crate::backend_failure)?;
@@ -356,21 +580,17 @@ async fn run_process(
     }
     let result = tokio::time::timeout(timeout, async {
         let (stdout, stderr) =
-            tokio::try_join!(bounded(stdout, 4 * 1024 * 1024), bounded(stderr, 65536))?;
+            tokio::try_join!(bounded(stdout, stdout_limit), bounded(stderr, 65_536))?;
         let status = process
             .0
             .wait()
             .await
             .map_err(|_| crate::backend_failure())?;
-        // pacman reports no search matches with exit 1. Do not hide other errors.
-        let empty_search = matches!(operation, ReadCommand::PacmanSearch { .. })
-            && status.code() == Some(1)
-            && stdout.is_empty()
-            && stderr.is_empty();
-        if !status.success() && !empty_search {
-            return Err(crate::backend_failure());
-        }
-        String::from_utf8(stdout).map_err(|_| crate::backend_failure())
+        Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
     })
     .await;
     match result {
@@ -381,12 +601,114 @@ async fn run_process(
             let _ = process.0.wait().await;
             match outcome {
                 Ok(Err(error)) => Err(error),
-                Err(_) => Err(WaffleError::new(
-                    ErrorCode::Timeout,
-                    "The package source took too long to respond.",
-                )),
+                Err(_) => Err(WaffleError::new(ErrorCode::Timeout, timeout_message)),
                 Ok(Ok(_)) => unreachable!(),
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn run_preview_process(
+    program: &Path,
+    args: &[String],
+    timeout: std::time::Duration,
+) -> Result<String> {
+    let output =
+        supervise_process(program, args, timeout, BackendEnvironment::UpgradePreview).await?;
+    if !output.stderr.is_empty() {
+        return Err(crate::backend_failure());
+    }
+    match output.status.code() {
+        Some(0) => String::from_utf8(output.stdout).map_err(|_| crate::backend_failure()),
+        Some(20) => Err(WaffleError::new(
+            ErrorCode::Busy,
+            "The package resolver is busy. Try again shortly.",
+        )),
+        Some(21) => Err(WaffleError::new(
+            ErrorCode::BackendUnavailable,
+            "Cached package metadata is unavailable.",
+        )),
+        Some(22) => Err(WaffleError::new(
+            ErrorCode::ResolutionFailed,
+            "A complete upgrade plan could not be resolved.",
+        )),
+        _ => Err(crate::backend_failure()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn run_process(
+    program: &str,
+    args: &[String],
+    operation: &ReadCommand,
+    timeout: std::time::Duration,
+) -> Result<String> {
+    let output = supervise_process(
+        Path::new(program),
+        args,
+        timeout,
+        BackendEnvironment::PackageTools,
+    )
+    .await?;
+    let std::process::Output {
+        status,
+        stdout,
+        stderr,
+    } = output;
+    // pacman reports no search matches with exit 1. Do not hide other errors.
+    let empty_search = matches!(operation, ReadCommand::PacmanSearch { .. })
+        && status.code() == Some(1)
+        && stdout.is_empty()
+        && stderr.is_empty();
+    // pacman -Qu also uses exit 1 for an empty result set. Missing cached
+    // repositories produce stderr diagnostics instead and remain errors.
+    let empty_updates = matches!(operation, ReadCommand::PacmanUpdates)
+        && status.code() == Some(1)
+        && stdout.is_empty()
+        && stderr.is_empty();
+    if matches!(operation, ReadCommand::PacmanUpdates) && !stderr.is_empty() {
+        if pacman_updates_unavailable_diagnostics(&stderr) {
+            return Err(WaffleError::new(
+                ErrorCode::BackendUnavailable,
+                "Pacman repository data is unavailable.",
+            ));
+        }
+        return Err(crate::backend_failure());
+    }
+    if !status.success() && !empty_search && !empty_updates {
+        return Err(crate::backend_failure());
+    }
+    String::from_utf8(stdout).map_err(|_| crate::backend_failure())
+}
+
+#[cfg(target_os = "linux")]
+fn pacman_updates_unavailable_diagnostics(stderr: &[u8]) -> bool {
+    let Ok(stderr) = std::str::from_utf8(stderr) else {
+        return false;
+    };
+    let mut lines = stderr.lines();
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    std::iter::once(first).chain(lines).all(|line| {
+        line == "error: no usable package repositories configured."
+            || missing_sync_database_warning(line)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn missing_sync_database_warning(line: &str) -> bool {
+    const PREFIX: &str = "warning: database file for '";
+    const SUFFIX: &str = "' does not exist (use '-Sy' to download)";
+    let Some(repository) = line
+        .strip_prefix(PREFIX)
+        .and_then(|line| line.strip_suffix(SUFFIX))
+    else {
+        return false;
+    };
+    !repository.is_empty()
+        && !repository
+            .chars()
+            .any(|character| character == '\'' || character.is_control())
 }

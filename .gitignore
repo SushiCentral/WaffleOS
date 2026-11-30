@@ -5,6 +5,11 @@
 # Local validation reports, package artifacts, and scratch data
 /.local/
 
+# Local Codex configuration, skills, and instructions
+/.agents/
+/.codex/
+/AGENTS.md
+
 # Secrets and machine-specific environment files
 .env
 .env.*

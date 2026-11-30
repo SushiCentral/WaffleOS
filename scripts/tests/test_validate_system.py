@@ -31,6 +31,12 @@ class SystemRunnerSafetyTests(unittest.TestCase):
                 validation.require_container()
             execute.assert_not_called()
 
+    def test_authorized_upgrade_requires_separate_guest_marker(self):
+        with patch.object(validation, "require_guest"), patch.object(validation.Path, "read_text", return_value="waffle.validation=1"), patch.object(validation.subprocess, "run") as execute:
+            with self.assertRaisesRegex(validation.native.ValidationError, "Authorized-upgrade VM marker"):
+                validation.authorized_upgrade_guest()
+            execute.assert_not_called()
+
     def test_missing_explicit_marker_refused(self):
         with patch.object(validation.sys, "platform", "linux"), patch.object(validation.os, "geteuid", return_value=0, create=True), patch.object(validation.Path, "is_file", return_value=True), patch.dict(validation.os.environ, {}, clear=True), patch.object(validation.subprocess, "run") as execute:
             with self.assertRaisesRegex(validation.native.ValidationError, "marker"):

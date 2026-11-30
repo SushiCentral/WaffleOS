@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RESPONSE = 1024 * 1024
+MAX_UPDATES = 750
 
 
 class ValidationError(Exception):
@@ -45,7 +47,7 @@ def preflight(remote: str | None) -> None:
     require(platform.machine() == "x86_64", "This validation target is currently x86-64 only.")
     release = Path("/etc/os-release").read_text(encoding="utf-8")
     require(any(line in ("ID=arch", 'ID="arch"') for line in release.splitlines()), "Native package validation requires Arch Linux.")
-    for tool in ("cargo", "rustc", "pacman"):
+    for tool in ("cargo", "rustc", "pacman", "pacman-conf", "cc"):
         require(shutil.which(tool) is not None, f"Required tool is unavailable: {tool}. No tools were installed.")
     require(Path("/usr/bin/pacman").is_file(), "The native adapter requires /usr/bin/pacman.")
     if remote is not None:
@@ -99,12 +101,223 @@ def wait_ready(process: subprocess.Popen, path: Path) -> None:
 
 
 def cli(binary: Path, env: dict, *args: str) -> dict:
-    result = subprocess.run([str(binary), *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=False)
-    require(result.returncode == 0, "The real diagnostic client failed a read-only request.")
-    require(len(result.stdout) <= MAX_RESPONSE, "The diagnostic client returned excessive output.")
-    response = json.loads(result.stdout)
-    require(response.get("version") == 1 and response.get("outcome", {}).get("status") == "ok", "The diagnostic client returned a failed or invalid response.")
+    response = cli_response(binary, env, *args)
+    require(response["outcome"]["status"] == "ok", "The real diagnostic client failed a read-only request.")
     return response["outcome"]["data"]
+
+
+def cli_response(binary: Path, env: dict, *args: str) -> dict:
+    """Return either typed client outcome while enforcing bounded output."""
+    result = subprocess.run([str(binary), *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=False)
+    require(len(result.stdout) <= MAX_RESPONSE, "The diagnostic client returned excessive output.")
+    require(len(result.stderr) <= 65536, "The diagnostic client returned excessive diagnostics.")
+    response = json.loads(result.stdout)
+    outcome = response.get("outcome", {})
+    require(response.get("version") == 1 and outcome.get("status") in ("ok", "error"), "The diagnostic client returned an invalid response.")
+    if outcome["status"] == "ok":
+        require(result.returncode == 0, "The diagnostic client returned success with a failing exit status.")
+    else:
+        require(result.returncode != 0 and isinstance(outcome.get("error"), dict), "The diagnostic client returned an invalid error response.")
+    return response
+
+
+def pacman_updates(env: dict) -> tuple[list[dict], int]:
+    """Read cached upgrade candidates without refreshing package databases."""
+    result = subprocess.run(
+        ["/usr/bin/pacman", "-Qu"],
+        env={**env, "LC_ALL": "C"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=20,
+        check=False,
+    )
+    require(len(result.stdout) <= 4 * MAX_RESPONSE, "pacman returned excessive update output.")
+    require(len(result.stderr) <= 65536, "pacman returned excessive diagnostic output.")
+    require(not result.stderr, "pacman diagnosed a problem while querying updates.")
+    if result.returncode == 1:
+        require(not result.stdout, "pacman returned update records with the no-updates exit status.")
+    else:
+        require(result.returncode == 0, "pacman could not query available updates.")
+
+    output = result.stdout.decode("utf-8", errors="strict")
+    packages = []
+    for line in output.splitlines():
+        match = re.fullmatch(r"([^\s]+) ([^\s]+) -> ([^\s]+)( \[ignored\])?", line)
+        require(match is not None, "pacman returned an invalid update record.")
+        name, installed_version, available_version, ignored = match.groups()
+        packages.append(
+            {
+                "name": name,
+                "installed_version": installed_version,
+                "available_version": available_version,
+                "ignored": ignored is not None,
+            }
+        )
+    require(len({item["name"] for item in packages}) == len(packages), "pacman returned duplicate update records.")
+    packages.sort(key=lambda item: item["name"])
+    return packages, result.returncode
+
+
+def compare_updates(response: dict, expected: list[dict]) -> None:
+    results = response.get("results", {})
+    require(
+        response.get("type") == "updates"
+        and isinstance(results, dict)
+        and results.get("packages") == expected[:MAX_UPDATES]
+        and results.get("truncated") is (len(expected) > MAX_UPDATES),
+        "The available-updates response differs from pacman's cached upgrade candidates.",
+    )
+
+
+def pacman_dbpath(env: dict) -> Path:
+    result = subprocess.run(
+        ["/usr/bin/pacman-conf", "DBPath"],
+        env={**env, "LC_ALL": "C"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=10,
+        check=False,
+    )
+    require(result.returncode == 0 and not result.stderr, "pacman-conf could not resolve the active database path.")
+    raw = result.stdout.decode("utf-8", errors="strict").strip()
+    path = Path(raw)
+    require(bool(raw) and "\n" not in raw and len(raw) <= 4096 and path.is_absolute(), "pacman-conf returned an invalid database path.")
+    path = path.resolve(strict=True)
+    require(path.is_dir(), "pacman-conf returned a non-directory database path.")
+    return path
+
+
+def pacman_db_snapshot(dbpath: Path) -> dict[str, tuple[str, str]]:
+    """Hash local/sync database bytes and symlink targets without following links."""
+    snapshot = {}
+    for name in ("local", "sync"):
+        root = dbpath / name
+        if not os.path.lexists(root):
+            snapshot[name] = ("missing", "")
+            continue
+        if root.is_symlink():
+            snapshot[name] = ("symlink", os.readlink(root))
+            continue
+        require(root.is_dir(), "Pacman database inventory contains a non-directory entry.")
+        for current, directories, files in os.walk(root, followlinks=False):
+            directories.sort()
+            files.sort()
+            for child_name in list(directories):
+                child = Path(current) / child_name
+                relative = child.relative_to(dbpath).as_posix()
+                if child.is_symlink():
+                    snapshot[relative] = ("symlink", os.readlink(child))
+                    directories.remove(child_name)
+                else:
+                    snapshot[relative] = ("directory", "")
+            for child_name in files:
+                child = Path(current) / child_name
+                relative = child.relative_to(dbpath).as_posix()
+                if child.is_symlink():
+                    snapshot[relative] = ("symlink", os.readlink(child))
+                else:
+                    metadata = child.lstat()
+                    require(stat.S_ISREG(metadata.st_mode), "Pacman database inventory contains a special file.")
+                    snapshot[relative] = ("file", hashlib.sha256(child.read_bytes()).hexdigest())
+    return snapshot
+
+
+def pacman_upgrade_print(env: dict) -> tuple[list[dict], int, bool]:
+    """Use pacman's cached resolver as the add-side oracle; never refresh or log."""
+    result = subprocess.run(
+        ["/usr/bin/pacman", "-Sup", "--logfile", "/dev/null", "--print-format=%r/%n=%v"],
+        env={**env, "LC_ALL": "C"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=60,
+        check=False,
+    )
+    require(len(result.stdout) <= 4 * MAX_RESPONSE, "pacman returned excessive upgrade-preview output.")
+    require(len(result.stderr) <= 65536, "pacman returned excessive upgrade-preview diagnostics.")
+    if result.returncode != 0:
+        return [], result.returncode, bool(result.stderr)
+    require(not result.stderr, "pacman diagnosed a problem while printing upgrade targets.")
+    output = result.stdout.decode("utf-8", errors="strict")
+    additions = []
+    for line in output.splitlines():
+        match = re.fullmatch(r"([A-Za-z0-9@_+][A-Za-z0-9@._+-]{0,127})/([A-Za-z0-9@_+][A-Za-z0-9@._+-]{0,127})=([^\s]+)", line)
+        require(match is not None, "pacman returned an invalid upgrade-preview row.")
+        repository, name, available_version = match.groups()
+        additions.append({"name": name, "available_version": available_version, "repository": repository})
+    require(len({item["name"] for item in additions}) == len(additions), "pacman returned duplicate upgrade-preview rows.")
+    additions.sort(key=lambda item: item["name"])
+    return additions, result.returncode, False
+
+
+def compare_upgrade_preview(response: dict, expected_additions: list[dict]) -> tuple[str, dict | None]:
+    outcome = response["outcome"]
+    if outcome["status"] == "error":
+        error = outcome["error"]
+        require(error.get("code") == "resolution_failed", "The upgrade preview failed outside resolver preparation.")
+        return "resolution_failed", None
+
+    data = outcome.get("data", {})
+    preview = data.get("preview", {})
+    actual = preview.get("additions")
+    require(
+        data.get("type") == "upgrade_preview"
+        and isinstance(actual, list)
+        and isinstance(preview.get("removals"), list)
+        and isinstance(preview.get("replacements"), list),
+        "The upgrade-preview response has an invalid shape.",
+    )
+    require(actual == expected_additions, "The upgrade-preview additions differ from pacman's cached resolver targets.")
+    return "resolved", preview
+
+
+def native_upgrade_preview(client: Path, env: dict, installed_versions: dict[str, str]) -> dict:
+    """Compare the typed preview to pacman when resolution succeeds, with byte snapshots."""
+    dbpath = pacman_dbpath(env)
+    before = pacman_db_snapshot(dbpath)
+    response = cli_response(client, env, "upgrade-preview")
+    after = pacman_db_snapshot(dbpath)
+    require(before == after, "The upgrade-preview request changed pacman database bytes.")
+
+    outcome = response["outcome"]
+    lock_exists = os.path.lexists(dbpath / "db.lck")
+    if lock_exists:
+        require(
+            outcome["status"] == "error" and outcome["error"].get("code") == "busy",
+            "The upgrade preview did not report pacman's active database lock.",
+        )
+        return {"status": "busy", "database_unchanged": True}
+
+    oracle, oracle_status, has_diagnostic = pacman_upgrade_print(env)
+    if oracle_status == 0:
+        expected = [
+            {
+                "name": item["name"],
+                "installed_version": installed_versions.get(item["name"]),
+                "available_version": item["available_version"],
+                "repository": item["repository"],
+            }
+            for item in oracle
+        ]
+        status, preview = compare_upgrade_preview(response, expected)
+        if status == "resolution_failed":
+            return {
+                "status": status,
+                "pacman_print_additions": len(oracle),
+                "database_unchanged": True,
+            }
+        require(preview is not None, "The upgrade preview did not return a resolved plan.")
+        return {
+            "status": status,
+            "additions": len(preview["additions"]),
+            "removals": len(preview["removals"]),
+            "replacements": len(preview["replacements"]),
+            "database_unchanged": True,
+        }
+
+    require(has_diagnostic, "pacman failed to print upgrade targets without a resolver diagnostic.")
+    status, _ = compare_upgrade_preview(response, [])
+    require(status == "resolution_failed", "The upgrade preview did not report pacman's resolver failure.")
+    return {"status": status, "database_unchanged": True}
 
 
 def start_daemon(binary: Path, config: Path, env: dict, log) -> subprocess.Popen:
@@ -167,7 +380,54 @@ def smoke(report: dict, remote: str | None) -> None:
                 require(bool(candidates), "Existing pacman databases did not contain bash.")
                 package = cli(client, env, "metadata", "system", candidates[0]["id"])["package"]
                 require(package["id"] == candidates[0]["id"], "Package metadata identity did not match search.")
-                report["observations"].update({"native_client_daemon": "passed", "system_package": package["id"], "socket_mode": "0600", "directory_mode": "0700"})
+                installed = cli(client, env, "installed")
+                pacman_inventory = subprocess.run(
+                    ["/usr/bin/pacman", "-Q"],
+                    env={**env, "LC_ALL": "C"},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=20,
+                    check=False,
+                )
+                require(pacman_inventory.returncode == 0, "pacman could not query installed packages.")
+                expected = [
+                    {"name": name, "version": version}
+                    for name, version in (
+                        line.split(" ", 1)
+                        for line in pacman_inventory.stdout.decode("utf-8").splitlines()
+                    )
+                ]
+                require(bool(expected), "pacman returned an empty inventory on the validation host.")
+                expected.sort(key=lambda item: item["name"])
+                installed_results = installed.get("results", {})
+                require(
+                    installed.get("type") == "installed"
+                    and installed_results.get("packages") == expected[:1000]
+                    and installed_results.get("truncated") is (len(expected) > 1000),
+                    "The installed-package response differs from pacman's local inventory.",
+                )
+                available_updates, updates_exit_code = pacman_updates(env)
+                updates = cli(client, env, "updates")
+                compare_updates(updates, available_updates)
+                upgrade_preview = native_upgrade_preview(
+                    client,
+                    env,
+                    {item["name"]: item["version"] for item in expected},
+                )
+                report["observations"].update(
+                    {
+                        "native_client_daemon": "passed",
+                        "system_package": package["id"],
+                        "installed_packages": len(installed_results["packages"]),
+                        "installed_packages_truncated": installed_results["truncated"],
+                        "available_updates": len(available_updates),
+                        "available_updates_truncated": updates["results"]["truncated"],
+                        "pacman_updates_exit_code": updates_exit_code,
+                        "upgrade_preview": upgrade_preview,
+                        "socket_mode": "0600",
+                        "directory_mode": "0700",
+                    }
+                )
                 if remote:
                     matches = cli(client, env, "search", "flatpak", "org")["results"]["candidates"]
                     require(bool(matches), "The existing Flatpak catalog contained no matching application.")
@@ -235,9 +495,11 @@ def main() -> int:
         ]
         for label, command in checks:
             run_check(report, label, command)
+            if label == "locked build":
+                run_check(report, "offline upgrade-preview ALPM fixtures", [sys.executable, "scripts/validate_upgrade_preview_fixture.py"])
         integration_env = os.environ.copy()
         integration_env["WAFFLE_ARCH_INTEGRATION"] = "1"
-        run_check(report, "native pacman", ["cargo", "test", "-p", "waffle-package-engine", "--locked", "--test", "arch_read_only", "pacman_search_then_exact_metadata", "--", "--ignored", "--exact"], env=integration_env)
+        run_check(report, "native pacman", ["cargo", "test", "-p", "waffle-package-engine", "--locked", "--test", "arch_read_only", "pacman_", "--", "--ignored"], env=integration_env)
         if args.flatpak_remote:
             integration_env["WAFFLE_TEST_FLATPAK_REMOTE"] = args.flatpak_remote
             run_check(report, "native Flatpak", ["cargo", "test", "-p", "waffle-package-engine", "--locked", "--test", "arch_read_only", "flatpak_cached_catalog_then_metadata", "--", "--ignored", "--exact"], env=integration_env)

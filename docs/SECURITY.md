@@ -26,6 +26,10 @@ ancestors such as `/run` remain part of the normal OS trust boundary.
   a real spawned descendant.
 - Hostile catalog output: control-character and size checks, strict field shapes,
   identity validation, plain-text values. Future GUIs must escape text as text.
+- Upgrade preview: a bounded ordinary-user subprocess calls only libalpm's
+  preparation and read APIs. The planner takes no client paths, targets or
+  flags. A busy check observes the configured lock without acquiring it, so
+  the result can become stale and does not authorize a later transaction.
 - Sensitive diagnostics: lifecycle-only JSON logs, no payload, search term, argv,
   hostname, username, backend output, authentication material, or filesystem path
   in ordinary logs/errors. Configuration parse errors do not echo file contents.
@@ -61,8 +65,10 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
   promise that upstream tools never use the network.
   A signed local file repository produced real CLI output on Flatpak 1.18.4,
   but did not populate the per-user summary cache required by `--cached`.
-  That native integration attempt failed safely; public/HTTP catalog behavior
-  remains unverified. The production service never adds or refreshes remotes.
+  A later Flatpak 1.18.6 test warmed a signed synthetic HTTP catalog over
+  container loopback and passed cached search and metadata with the server
+  stopped. Public catalog behavior remains unverified. The production service
+  never adds or refreshes remotes.
 - CLI table parsers need recorded live fixtures across supported backend versions.
   Strict rejection may turn unfamiliar valid output into a safe failure.
 - No polkit policy, privileged helper, cross-user API, mutation approval, transaction

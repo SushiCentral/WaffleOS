@@ -23,7 +23,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
 LICENSE_DIRECTORY = ROOT / "target/waffle-licenses"
-SOURCE_SUFFIXES = {".rs", ".toml", ".lock", ".md", ".txt", ".json", ".py", ".service", ".in"}
+SOURCE_SUFFIXES = {".rs", ".c", ".toml", ".lock", ".md", ".txt", ".json", ".py", ".service", ".in"}
 # This is the reviewed license set of the current Linux binary dependency graph.
 # Changes fail packaging until the inventory and PKGBUILD are reviewed together.
 LICENSE_CHOICES = {
@@ -185,7 +185,7 @@ def stage(destdir: Path, notices: Path | None = None) -> dict:
     require(not os.environ.get("CARGO_TARGET_DIR"), "Custom Cargo target directories are not supported by this local packaging recipe.")
     notices = notices or licenses()
     files = []
-    for name in ("waffled", "waffle-client"):
+    for name in ("waffled", "waffle-client", "waffle-upgrade-preview"):
         source = ROOT / "target/release" / name
         require(source.is_file() and not source.is_symlink() and source.read_bytes()[:4] == b"\x7fELF", "A release Linux executable is missing or invalid.")
         files.append((source, f"usr/bin/{name}", 0o755))

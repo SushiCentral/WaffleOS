@@ -2,6 +2,23 @@
 
 ## Implemented
 
+- Read-only Arch installed-package listing through the CLI and v1 API.
+- Read-only Arch update listing from existing cached repository data.
+- Full Arch upgrade preview resolved from cached package metadata.
+- A VM-only authorized-upgrade prototype passed an offline Arch QEMU test.
+  It verifies scoped sudo, stale approvals and changed digests, external
+  lock preservation, and recovery refusal after an interrupted commit.
+- The VM helper reports read-only transaction status and recovery guidance.
+  The Arch QEMU fixture verifies idle, busy, committed, interrupted and partial
+  journal observations without changing the underlying files.
+- The VM helper streams versioned progress for approved upgrades. A completed
+  commit reports `committed` after journal persistence and lock release. The
+  status command can confirm the outcome when the stream ends early.
+- The VM-only `wafflectl vm-upgrade` command shows live progress and uses the
+  transaction status report to explain an incomplete stream. Arch QEMU verifies
+  a confirmed commit, stale approval after a previous commit, and recovery
+  reporting after the helper is interrupted.
+
 - Seven small working crates: shared errors/version, strict configuration,
   structured logging, typed API, engine, client and daemon.
 - Read-only protocol and package adapter fixtures, bounded output and requests,
@@ -9,8 +26,9 @@
 - Linux-only same-user IPC implementation, restrictive runtime/socket checks,
   signal shutdown and socket lifecycle tests, now passed in native Arch userspace.
 - Native pacman and explicitly configured Flatpak catalog adapters, disabled on
-  non-Arch hosts; pacman native integration passes. Recorded Flatpak 1.18.4
-  signed-local-repository output passes; positive cached integration is unverified.
+  non-Arch hosts. Native pacman integration passes. Flatpak 1.18.6 cached
+  search and metadata pass through the engine and CLI/daemon against a signed
+  synthetic remote after its loopback server stops.
 - Apache 2.0 license, inherited Cargo metadata, SPDX source headers and notices.
 - Read-only Arch validation runner and an isolated non-root container recipe;
   23 native Rust tests, 5 runner safety tests, real pacman integration and actual
@@ -30,8 +48,8 @@
 
 ## Partial / next
 
-1. Run opt-in Flatpak integration against an explicitly selected existing remote;
-   record live fixtures and cache/network behavior. No remote was added silently.
+1. Validate public Flatpak catalog compatibility against an explicitly selected
+   existing system remote and record its cache and network behavior.
 2. Extend process-group cancellation to cgroup/transaction ownership before
    permitting mutations or claiming transactional recovery; detached processes
    and actual transaction interruption remain outside the current read-only tests.
@@ -40,7 +58,7 @@
 
 ## Planned / deferred
 
-Installed-item listing, progress events, Store/Hub/Settings Qt clients, design
+Production progress events, Store/Hub/Settings Qt clients, design
 tokens, local AI, tested release channels, Calamares branding, KDE/Wayland image,
 GRUB boot, tested Btrfs recovery, reproducible images, ARM64 evaluation, optional
 advanced AUR handling and Snap evaluation. No production ISO precedes meaningful

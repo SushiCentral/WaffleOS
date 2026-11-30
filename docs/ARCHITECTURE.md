@@ -56,7 +56,8 @@ Binary version `0.1.0` is separate from protocol version `1`.
 {"version":1,"id":42,"operation":{"type":"search","query":{"query":"bash","source":"system"}}}
 ```
 
-Operations are `health`, `system_info`, `search`, and `metadata`. Metadata
+Operations are `health`, `system_info`, `installed`, `updates`,
+`upgrade_preview`, `search`, and `metadata`. Metadata
 requires `source` and `id`. Search source may be `system`, `flatpak`, or null.
 Unknown envelope/operation fields are rejected. Version is checked before
 operation decoding; unsupported operations return `unsupported_operation`.
@@ -80,6 +81,56 @@ returns a bounded transport/timeout error. Protocol changes require a new versio
 when existing clients cannot safely decode them.
 
 ## Package reads
+
+`installed` takes no arguments and queries the local Arch database through
+`pacman -Q`. It returns installed names and versions in package-name order,
+up to 1,000 entries, with a `truncated` flag. It uses the same read gate as
+search and metadata. It works with the existing v1 envelope. Older daemons
+return `unsupported_operation` for the new request.
+
+`updates` takes no arguments and uses `pacman -Qu` against the existing
+repository databases. It returns the installed and available versions for up
+to 750 packages in package-name order, with a `truncated` flag. Entries also
+indicate whether pacman marks the update as ignored. The result
+reflects the local cache at query time and may be stale. Missing repository
+data produces an explicit error. The query neither refreshes databases nor
+plans or applies an upgrade.
+
+`upgrade_preview` runs a separate ordinary-user libalpm helper within the
+same bounded process runner and read gate. It prepares a full system upgrade
+in memory with database locking disabled and never commits or refreshes. It
+returns the selected package versions, new dependency packages, removals, and
+explicit replacements. It refuses known busy databases, unavailable repository
+data, and unresolved package metadata. Plans exceeding 500 combined records
+fail instead of returning a partial plan. When a conflict needs a removal
+decision or more than one provider could be chosen, it returns
+`resolution_failed`. File conflicts and other commit-time checks are outside
+this cached-metadata preview. The result is advisory, since the databases can
+change during or after the read.
+
+## Authorized upgrade VM prototype
+
+The disposable QEMU runner compiles a separate helper for one synthetic,
+cached full-upgrade transaction. A scoped guest sudo rule authorizes exact
+apply and status commands. The helper prepares the transaction under the
+package manager's database lock and compares the complete prepared plan,
+including package hashes, to the plan supplied for approval before commit.
+An in-progress journal survives interruption and requires inspection before
+another apply. The guest helper also exposes a read-only transaction status
+report that distinguishes an observed lock from a journal requiring recovery.
+The opt-in apply progress stream emits versioned phase events. Its observer
+can disconnect without controlling the transaction, and the durable journal
+remains the source of recovery state.
+
+The runner stages a separate, opt-in `wafflectl` binary. It renders progress
+as it arrives and confirms success after the helper emits `committed` and exits
+successfully. If the stream ends early, the CLI checks the read-only status
+report. The report describes the journal at the time of inspection, so an
+older commit cannot confirm the current invocation. The CLI runs directly in
+the guest and uses the helper's fixed sudo commands.
+
+The VM runner and recovery boundary are documented in
+[Arch validation](../validation/arch/README.md#authorized-upgrade-guest).
 
 The engine admits one package request at a time; conflicts return `busy` rather
 than building an unbounded queue. Health/system-info remain independent. This
@@ -122,4 +173,6 @@ Backend contracts were checked against the [pacman manual](https://man.archlinux
 and [Flatpak command reference](https://docs.flatpak.org/en/latest/flatpak-command-reference.html).
 Pacman formatting, native process limits, Unix socket behavior and the actual
 client/daemon read path passed in the non-root Arch container on 21 October 2026.
-Flatpak live formatting and full Arch VM behavior remain unverified. See TESTING.
+Native Flatpak 1.18.6 cached search and exact catalog metadata passed through
+the client and daemon against a signed synthetic system remote. Public
+Flatpak catalog formatting remains unverified. See TESTING.
