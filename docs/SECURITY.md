@@ -57,6 +57,9 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
   dropping/reaping the leader. Native tests prove both a leader and its child
   stop running. This is not arbitrary process-tree supervision: a descendant
   that deliberately detaches or outlives a reaped leader needs cgroup ownership.
+  The [QEMU cgroup prototype](validation/backend-cgroup-2026-11-30.json) proved
+  cleanup for detached sessions that stay in their delegated cgroup. It runs
+  through the opt-in test fixture.
   Future mutations still require transaction-aware cancellation and recovery.
 - Pacman reads may race external package/database activity and return errors.
   There is no global database lock or recovery contract here.
@@ -67,8 +70,10 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
   but did not populate the per-user summary cache required by `--cached`.
   A later Flatpak 1.18.6 test warmed a signed synthetic HTTP catalog over
   container loopback and passed cached search and metadata with the server
-  stopped. Public catalog behavior remains unverified. The production service
-  never adds or refreshes remotes.
+  stopped. The [Flathub run](validation/flathub-catalog-2026-11-30.json) also
+  passed with a warmed cache after network disconnection. An empty cache
+  returned structured backend errors. The production service never adds or
+  refreshes remotes.
 - CLI table parsers need recorded live fixtures across supported backend versions.
   Strict rejection may turn unfamiliar valid output into a safe failure.
 - No polkit policy, privileged helper, cross-user API, mutation approval, transaction

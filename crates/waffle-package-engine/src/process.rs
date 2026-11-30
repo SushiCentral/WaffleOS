@@ -7,6 +7,10 @@ use waffle_config::valid_remote;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{PackageQuery, PackageSource, validate_id};
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "process/cgroup.rs"]
+mod cgroup;
+
 /// Narrow backend command set; no executable or arbitrary option can arrive over IPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadCommand {
@@ -364,6 +368,203 @@ mod tests {
         }
         Ok(())
     }
+
+    fn delegated_cgroup_fixture_root() -> Option<PathBuf> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let effective_uid = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Uid:"))?
+            .split_whitespace()
+            .nth(1)?
+            .parse::<u32>()
+            .ok()?;
+        if effective_uid == 0 {
+            return None;
+        }
+        let command_line = std::fs::read_to_string("/proc/cmdline").ok()?;
+        if !command_line
+            .split_ascii_whitespace()
+            .any(|argument| argument == "waffle.backend-cgroup=1")
+        {
+            return None;
+        }
+        let own_cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let cgroup_path = own_cgroups
+            .lines()
+            .find_map(|line| line.strip_prefix("0::"))?;
+        let relative = Path::new(cgroup_path).strip_prefix("/").ok()?;
+        let mount = Path::new("/sys/fs/cgroup").canonicalize().ok()?;
+        let current = mount.join(relative).canonicalize().ok()?;
+        if current.file_name()? != "waffle-backend-cgroup-test.service"
+            || current == mount
+            || !current.starts_with(&mount)
+            || ![
+                "cgroup.controllers",
+                "cgroup.procs",
+                "cgroup.events",
+                "cgroup.kill",
+            ]
+            .iter()
+            .all(|interface| current.join(interface).is_file())
+        {
+            return None;
+        }
+        Some(current)
+    }
+
+    fn backend_cgroup_children(parent: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let own_prefix = format!("waffle-backend-{}-", std::process::id());
+        let mut children = std::fs::read_dir(parent)?
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&own_prefix))
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        children.sort();
+        Ok(children)
+    }
+
+    async fn recorded_descendant_pid(record: &Path) -> std::io::Result<u32> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(record)
+                    && let Ok(pid) = text.trim().parse::<u32>()
+                {
+                    return Ok(pid);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "descendant did not start")
+        })?
+    }
+
+    async fn assert_pid_stopped(pid: u32) -> std::io::Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                // A zombie has exited and can only be reaped by its new parent.
+                let running =
+                    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                        stat.rsplit_once(") ")
+                            .is_some_and(|(_, state)| !state.starts_with('Z'))
+                    });
+                if !running {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "descendant stayed alive"))
+    }
+
+    fn fixture_args(mode: &str, record: &Path) -> Vec<String> {
+        const SCRIPT: &str = r#"
+mode=$1
+record=$2
+/usr/bin/setsid /bin/sh -c 'printf "%s\n" "$$" > "$1"; exec /usr/bin/sleep 30' waffle-cgroup-descendant "$record" </dev/null >/dev/null 2>&1 &
+i=0
+while [ ! -s "$record" ] && [ "$i" -lt 100 ]; do
+    /usr/bin/sleep 0.01
+    i=$((i + 1))
+done
+[ -s "$record" ] || exit 91
+case "$mode" in
+    success) exit 0 ;;
+    timeout|cancel) exec /usr/bin/sleep 30 ;;
+    overflow) exec /usr/bin/head -c 4194305 /dev/zero ;;
+esac
+"#;
+        vec![
+            "-c".into(),
+            SCRIPT.into(),
+            "waffle-cgroup-fixture".into(),
+            mode.into(),
+            record.to_string_lossy().into_owned(),
+        ]
+    }
+
+    async fn run_cgroup_fixture(
+        parent: &Path,
+        mode: &str,
+        record: &Path,
+        timeout: Duration,
+    ) -> Result<std::process::Output> {
+        supervise_process_in_cgroup(
+            Path::new("/bin/sh"),
+            &fixture_args(mode, record),
+            timeout,
+            BackendEnvironment::PackageTools,
+            parent,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the delegated cgroup-v2 VM fixture"]
+    async fn delegated_cgroup_stops_detached_backend_descendants()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let parent = delegated_cgroup_fixture_root().ok_or(
+            "required VM gate failed: expected non-root UID, exact boot marker, and delegated unit cgroup",
+        )?;
+        let original_children = backend_cgroup_children(&parent)?;
+        assert!(
+            original_children.is_empty(),
+            "the test unit already contains an owned-looking backend cgroup"
+        );
+        let temporary = tempfile::tempdir()?;
+
+        for (mode, timeout, expected_code) in [
+            ("success", Duration::from_secs(10), None),
+            ("timeout", Duration::from_secs(2), Some(ErrorCode::Timeout)),
+            (
+                "overflow",
+                Duration::from_secs(10),
+                Some(ErrorCode::BackendFailure),
+            ),
+        ] {
+            let record = temporary.path().join(format!("{mode}.pid"));
+            let output = run_cgroup_fixture(&parent, mode, &record, timeout).await;
+            let pid = recorded_descendant_pid(&record).await?;
+            match expected_code {
+                None => assert!(output?.status.success()),
+                Some(code) => assert_eq!(output.err().map(|error| error.code), Some(code)),
+            }
+            assert_pid_stopped(pid).await?;
+            assert_eq!(
+                backend_cgroup_children(&parent)?,
+                original_children,
+                "a per-command cgroup remained after the {mode} path"
+            );
+            println!("delegated cgroup fixture verified mode={mode} pid={pid}");
+        }
+
+        let record = temporary.path().join("cancel.pid");
+        let cancel_parent = parent.clone();
+        let cancel_record = record.clone();
+        let task = tokio::spawn(async move {
+            run_cgroup_fixture(
+                &cancel_parent,
+                "cancel",
+                &cancel_record,
+                Duration::from_secs(20),
+            )
+            .await
+        });
+        let pid = recorded_descendant_pid(&record).await?;
+        task.abort();
+        assert!(task.await.is_err_and(|error| error.is_cancelled()));
+        assert_pid_stopped(pid).await?;
+        assert_eq!(
+            backend_cgroup_children(&parent)?,
+            original_children,
+            "a per-command cgroup remained after cancellation"
+        );
+        println!("delegated cgroup fixture verified mode=cancel pid={pid}");
+        println!("delegated_cgroup_stops_detached_backend_descendants: PASS");
+        Ok(())
+    }
 }
 
 /// Injectable boundary for fixture testing without executing native tools.
@@ -392,12 +593,16 @@ pub struct NativeRunner {
 /// Cancellation drops this guard before Tokio drops/reaps the leader. Detached
 /// descendants that deliberately leave the group require cgroup supervision.
 #[cfg(target_os = "linux")]
-struct BackendProcess(tokio::process::Child);
+struct BackendProcess {
+    child: tokio::process::Child,
+    #[cfg(test)]
+    cgroup: Option<cgroup::CgroupScope>,
+}
 
 #[cfg(target_os = "linux")]
 impl BackendProcess {
     fn kill_group(&self) {
-        if let Some(id) = self.0.id()
+        if let Some(id) = self.child.id()
             && let Ok(id) = i32::try_from(id)
         {
             let _ = nix::sys::signal::killpg(
@@ -406,12 +611,24 @@ impl BackendProcess {
             );
         }
     }
+
+    #[cfg(test)]
+    fn cleanup_cgroup(&mut self) -> std::io::Result<()> {
+        if let Some(cgroup) = self.cgroup.take() {
+            let mut cgroup = cgroup;
+            cgroup.cleanup()
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for BackendProcess {
     fn drop(&mut self) {
         self.kill_group();
+        #[cfg(test)]
+        let _ = self.cleanup_cgroup();
     }
 }
 
@@ -511,12 +728,44 @@ enum BackendEnvironment {
     UpgradePreview,
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[derive(Clone, Copy)]
+enum ProcessPlacement<'a> {
+    Native,
+    DelegatedCgroup(&'a Path),
+}
+
 #[cfg(target_os = "linux")]
 async fn supervise_process(
     program: &Path,
     args: &[String],
     timeout: std::time::Duration,
     environment: BackendEnvironment,
+) -> Result<std::process::Output> {
+    #[cfg(test)]
+    {
+        supervise_process_with_placement(
+            program,
+            args,
+            timeout,
+            environment,
+            ProcessPlacement::Native,
+        )
+        .await
+    }
+    #[cfg(not(test))]
+    {
+        supervise_process_with_placement(program, args, timeout, environment).await
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn supervise_process_with_placement(
+    program: &Path,
+    args: &[String],
+    timeout: std::time::Duration,
+    environment: BackendEnvironment,
+    #[cfg(test)] placement: ProcessPlacement<'_>,
 ) -> Result<std::process::Output> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
@@ -532,9 +781,49 @@ async fn supervise_process(
             "The package resolver took too long to respond.",
         ),
     };
-    let mut command = tokio::process::Command::new(program);
+    #[cfg(test)]
+    let cgroup = match placement {
+        ProcessPlacement::Native => None,
+        ProcessPlacement::DelegatedCgroup(parent) => {
+            Some(cgroup::CgroupScope::create(parent).map_err(|_| {
+                WaffleError::new(
+                    ErrorCode::BackendUnavailable,
+                    "The delegated backend cgroup could not be created.",
+                )
+            })?)
+        }
+    };
+
+    #[cfg(test)]
+    let mut command = if let Some(scope) = cgroup.as_ref() {
+        use std::ffi::OsString;
+
+        let mut launcher_args = vec![
+            OsString::from("-c"),
+            OsString::from(
+                "printf '%s\\n' \"$$\" > \"$1/cgroup.procs\" || exit 125; shift; exec \"$@\"",
+            ),
+            OsString::from("waffle-cgroup-launcher"),
+            scope.directory().as_os_str().to_os_string(),
+            program.as_os_str().to_os_string(),
+        ];
+        launcher_args.extend(args.iter().map(|arg| OsString::from(arg.as_str())));
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(launcher_args);
+        command
+    } else {
+        let mut command = tokio::process::Command::new(program);
+        command.args(args);
+        command
+    };
+
+    #[cfg(not(test))]
+    let mut command = {
+        let mut command = tokio::process::Command::new(program);
+        command.args(args);
+        command
+    };
     command
-        .args(args)
         .env_clear()
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -563,9 +852,21 @@ async fn supervise_process(
         };
         WaffleError::new(code, spawn_message)
     })?;
-    let mut process = BackendProcess(child);
-    let stdout = process.0.stdout.take().ok_or_else(crate::backend_failure)?;
-    let stderr = process.0.stderr.take().ok_or_else(crate::backend_failure)?;
+    let mut process = BackendProcess {
+        child,
+        #[cfg(test)]
+        cgroup,
+    };
+    let stdout = process
+        .child
+        .stdout
+        .take()
+        .ok_or_else(crate::backend_failure)?;
+    let stderr = process
+        .child
+        .stderr
+        .take()
+        .ok_or_else(crate::backend_failure)?;
     async fn bounded<R: tokio::io::AsyncRead + Unpin>(reader: R, limit: u64) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         reader
@@ -582,7 +883,7 @@ async fn supervise_process(
         let (stdout, stderr) =
             tokio::try_join!(bounded(stdout, stdout_limit), bounded(stderr, 65_536))?;
         let status = process
-            .0
+            .child
             .wait()
             .await
             .map_err(|_| crate::backend_failure())?;
@@ -594,11 +895,29 @@ async fn supervise_process(
     })
     .await;
     match result {
-        Ok(Ok(output)) => Ok(output),
+        Ok(Ok(output)) => {
+            #[cfg(test)]
+            if process.cleanup_cgroup().is_err() {
+                return Err(WaffleError::new(
+                    ErrorCode::BackendFailure,
+                    "The delegated backend cgroup could not be cleaned up.",
+                ));
+            }
+            Ok(output)
+        }
         outcome => {
             process.kill_group();
-            let _ = process.0.kill().await;
-            let _ = process.0.wait().await;
+            #[cfg(test)]
+            let cleanup_error = process.cleanup_cgroup().err();
+            let _ = process.child.kill().await;
+            let _ = process.child.wait().await;
+            #[cfg(test)]
+            if cleanup_error.is_some() {
+                return Err(WaffleError::new(
+                    ErrorCode::BackendFailure,
+                    "The delegated backend cgroup could not be cleaned up.",
+                ));
+            }
             match outcome {
                 Ok(Err(error)) => Err(error),
                 Err(_) => Err(WaffleError::new(ErrorCode::Timeout, timeout_message)),
@@ -606,6 +925,24 @@ async fn supervise_process(
             }
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+async fn supervise_process_in_cgroup(
+    program: &Path,
+    args: &[String],
+    timeout: std::time::Duration,
+    environment: BackendEnvironment,
+    delegated_parent: &Path,
+) -> Result<std::process::Output> {
+    supervise_process_with_placement(
+        program,
+        args,
+        timeout,
+        environment,
+        ProcessPlacement::DelegatedCgroup(delegated_parent),
+    )
+    .await
 }
 
 #[cfg(target_os = "linux")]

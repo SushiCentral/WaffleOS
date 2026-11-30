@@ -2,9 +2,10 @@
 
 The elegance of macOS. The freedom of Linux. The intelligence of AI.
 
-WaffleOS is an early, read-only Rust foundation for an Arch Linux desktop built
-around KDE Plasma and Wayland. This repository is **not a bootable distribution**:
-it has no GUI, installer, AI integration, package mutation, or OS image yet.
+WaffleOS is an early Rust foundation for an Arch Linux desktop targeting KDE
+Plasma and Wayland. The development client and daemon expose read-only system
+and package queries. A GUI, installer, AI integration, and bootable image are
+planned.
 
 ## Clone and build
 
@@ -85,13 +86,14 @@ test the portable Rust workspace.
 | Versioned API and bounded request/response framing | Implemented |
 | Health, system information, package search/basic metadata | Implemented; native client/daemon and pacman reads pass in Arch container |
 | Linux Unix socket, same-user kernel credentials, private runtime directory | Implemented; socket, permissions and lifecycle checks pass |
-| pacman search/info and one existing system Flatpak remote | Native Arch checks passed for pacman and a signed synthetic Flatpak cache. Public Flatpak remotes remain unverified. |
+| pacman search/info and one existing system Flatpak remote | Native Arch checks passed for pacman, a signed synthetic Flatpak catalog, and the public Flathub catalog with a warmed cache. |
 | Installed package listing | Implemented for the local Arch package database |
 | Available update listing | Reads cached Arch repository data, which may be stale |
 | Full-upgrade preview | Resolves cached Arch package metadata without applying the plan |
 | Install, remove, refresh, and apply updates | Planned; unavailable through this API |
 | Root system service, polkit authorization, package transactions | Planned |
-| Local Arch package and opt-in systemd user unit | Staged package validated; install/remove and user-manager startup untested |
+| VM-only approved upgrade | `wafflectl vm-upgrade` shows live progress and reports required recovery after an interruption. Passed in [disposable Arch QEMU](validation/arch/README.md#authorized-upgrade-guest). |
+| Local Arch package and opt-in systemd user unit | Install, upgrade, removal, and user-service lifecycle passed in [Arch QEMU](docs/validation/system-vm-upgrade-2026-10-25.json). |
 | ISO, Btrfs recovery, GRUB, Calamares, desktop branding | Planned |
 
 Search results identify their source and origin; an origin is not a trust

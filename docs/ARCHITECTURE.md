@@ -137,6 +137,14 @@ than building an unbounded queue. Health/system-info remain independent. This
 read gate is not a system-wide pacman transaction lock. There are no mutations
 and no transaction coordination claims.
 
+## Backend cgroup prototype
+
+The optional [backend cgroup fixture](../validation/arch/README.md#backend-cgroup-guest)
+runs the Rust supervisor as an ordinary user in a delegated systemd unit. Each
+synthetic backend enters its own cgroup v2 child before execution. Cleanup uses
+the child cgroup to reach descendants that created a new Unix session or
+outlived the backend leader. This is a process-lifetime test inside QEMU.
+
 ## Development packaging
 
 A local source bundle generates an x86-64 `waffle-foundation` PKGBUILD with an
@@ -174,5 +182,5 @@ and [Flatpak command reference](https://docs.flatpak.org/en/latest/flatpak-comma
 Pacman formatting, native process limits, Unix socket behavior and the actual
 client/daemon read path passed in the non-root Arch container on 21 October 2026.
 Native Flatpak 1.18.6 cached search and exact catalog metadata passed through
-the client and daemon against a signed synthetic system remote. Public
-Flatpak catalog formatting remains unverified. See TESTING.
+the client and daemon against a signed synthetic system remote and the public
+Flathub catalog. See [Testing](TESTING.md) for the cache and outage results.

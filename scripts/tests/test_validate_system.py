@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Ensure the provisioning runner fails closed outside explicit disposable tests."""
 import importlib.util
+import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -36,6 +38,85 @@ class SystemRunnerSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(validation.native.ValidationError, "Authorized-upgrade VM marker"):
                 validation.authorized_upgrade_guest()
             execute.assert_not_called()
+
+    def test_backend_cgroup_requires_exact_guest_marker_before_side_effects(self):
+        with patch.object(validation, "require_guest"), patch.object(validation.Path, "read_text", return_value="waffle.validation=1 waffle.backend-cgroup=10"), patch.object(validation.subprocess, "run") as execute:
+            with self.assertRaisesRegex(validation.native.ValidationError, "Backend-cgroup VM marker"):
+                validation.backend_cgroup_guest()
+            execute.assert_not_called()
+
+    def test_cargo_test_executable_selects_unique_library_test_artifact(self):
+        manifest = Path("/workspace/crates/waffle-package-engine/Cargo.toml")
+        artifact = {
+            "reason": "compiler-artifact",
+            "manifest_path": str(manifest),
+            "target": {"name": "waffle_package_engine", "kind": ["lib"], "test": True},
+            "profile": {"test": True},
+            "executable": "/tmp/cargo-target/debug/deps/waffle_package_engine-test",
+        }
+        dependency = {
+            **artifact,
+            "manifest_path": "/workspace/crates/waffle-core/Cargo.toml",
+            "target": {"name": "waffle_core", "kind": ["lib"], "test": True},
+            "executable": "/tmp/cargo-target/debug/deps/waffle_core-test",
+        }
+        output = "\n".join(json.dumps(message) for message in (dependency, artifact))
+        self.assertEqual(
+            validation.cargo_test_executable(output, manifest),
+            Path(artifact["executable"]),
+        )
+        with self.assertRaisesRegex(validation.native.ValidationError, "exactly one"):
+            validation.cargo_test_executable(
+                "\n".join(json.dumps(message) for message in (artifact, artifact)),
+                manifest,
+            )
+
+    def test_backend_cgroup_runs_only_the_exact_test_in_a_delegated_unit(self):
+        result = validation.subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=(
+                "delegated_cgroup_stops_detached_backend_descendants: PASS\n"
+                "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
+                "37 filtered out; finished in 4.2s\n"
+            ),
+            stderr="",
+        )
+        with patch.object(validation, "require_guest"), patch.object(
+            validation.Path, "read_text", return_value="waffle.backend-cgroup=1"
+        ), patch.object(
+            validation.Path,
+            "lstat",
+            return_value=SimpleNamespace(
+                st_mode=validation.stat.S_IFREG | 0o755,
+                st_uid=0,
+                st_gid=0,
+            ),
+        ), patch.object(validation, "command", return_value=result) as execute, patch.object(
+            validation.subprocess, "run"
+        ) as poweroff, patch("builtins.print") as printed:
+            self.assertEqual(validation.backend_cgroup_guest(), 0)
+
+        argv = execute.call_args.args[0]
+        self.assertEqual(argv[:4], ["systemd-run", "--wait", "--pipe", "--quiet"])
+        self.assertIn("--uid=waffle", argv)
+        self.assertIn("--property=Delegate=yes", argv)
+        self.assertIn("--property=RuntimeMaxSec=120", argv)
+        self.assertIn("--collect", argv)
+        self.assertEqual(
+            argv[-4:],
+            [
+                validation.BACKEND_CGROUP_TEST,
+                "--ignored",
+                "--exact",
+                "--nocapture",
+            ],
+        )
+        self.assertEqual(poweroff.call_args.args[0], ["systemctl", "poweroff"])
+        report_line = printed.call_args.args[0]
+        report = json.loads(report_line[len(validation.MARKER):])
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["observations"]["delegated_cgroup_test"]["status"], "passed")
 
     def test_missing_explicit_marker_refused(self):
         with patch.object(validation.sys, "platform", "linux"), patch.object(validation.os, "geteuid", return_value=0, create=True), patch.object(validation.Path, "is_file", return_value=True), patch.dict(validation.os.environ, {}, clear=True), patch.object(validation.subprocess, "run") as execute:

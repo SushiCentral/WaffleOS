@@ -31,6 +31,23 @@ raw command output, hostnames, usernames or the environment. Output from Cargo
 is visible while checks run. A failed run records a failure report after preflight;
 an unsupported host fails before creating reports or launching any process.
 
+### Public Flatpak catalog
+
+In a disposable Arch container, confirm that the selected remote is already
+configured as a system remote. For the Flathub check, warm its catalog and run
+the validator as the same ordinary user.
+
+```sh
+flatpak --system remotes --columns=name,url
+flatpak --system remote-ls --app -- flathub > /dev/null
+python scripts/validate_arch.py --flatpak-remote flathub
+```
+
+Use a separate ordinary user for the empty-cache check. To simulate an outage,
+disconnect the disposable container and repeat the warmed lookup. The
+[Flathub evidence](../../docs/validation/flathub-catalog-2026-11-30.json) records
+the native and CLI outcomes, catalog hashes, and remote configuration checks.
+
 ### Signed Flatpak cache fixture
 
 Use a disposable Arch container with Flatpak, GnuPG, and the locked Cargo
@@ -122,6 +139,26 @@ PKGBUILD, `.SRCINFO`, manifest and validation report under the container's
 `.local/arch-package/<UTC timestamp>/`. Retain/copy the exact artifact directory
 printed by the run; do not copy the source/build target tree unnecessarily.
 See [packaging](../../packaging/README.md) for scope and VM install/removal steps.
+
+## Backend cgroup guest
+
+This opt-in QEMU fixture exercises the real backend supervisor with a synthetic
+command. systemd delegates a cgroup v2 subtree to the ordinary `waffle` test
+user. The test checks that a child which creates its own Unix session is still
+owned by the backend's cgroup, including after the backend leader exits.
+The [QEMU report](../../docs/validation/backend-cgroup-2026-11-30.json) records
+successful cleanup after leader exit, timeout, output overflow, and cancellation.
+
+With the native Arch validation image available as `waffle-arch-validation:local`:
+
+```text
+docker build --file validation/arch/Dockerfile.system-tests --build-arg BASE_IMAGE=waffle-arch-validation:local --tag waffle-arch-backend-cgroup:local .
+docker run --name waffle-arch-backend-cgroup --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=4g --cpus=2 waffle-arch-backend-cgroup:local python scripts/validate_system.py --backend-cgroup
+```
+
+The runner stages a Rust test executable and boots a disposable guest without
+a network device, shared workspace, or host disks. It saves a JSON result and
+serial log in the evidence directory it prints.
 
 ## Authorized-upgrade guest
 

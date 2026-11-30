@@ -29,6 +29,9 @@
   non-Arch hosts. Native pacman integration passes. Flatpak 1.18.6 cached
   search and metadata pass through the engine and CLI/daemon against a signed
   synthetic remote after its loopback server stops.
+- Public Flathub validation passed on Arch with a warmed cache, including after
+  the container lost network access. An empty cache produced structured search
+  and metadata errors. The test preserved the [remote configuration](validation/flathub-catalog-2026-11-30.json).
 - Apache 2.0 license, inherited Cargo metadata, SPDX source headers and notices.
 - Read-only Arch validation runner and an isolated non-root container recipe;
   23 native Rust tests, 5 runner safety tests, real pacman integration and actual
@@ -40,6 +43,9 @@
   timeout, output overflow and cancellation stop both leader and descendant.
   Its release package passed 25 Rust tests; 18 current tooling safety tests pass
   on Windows and Arch, and Windows passes 22 Rust tests.
+- The [QEMU cgroup v2 prototype](validation/backend-cgroup-2026-11-30.json)
+  stopped detached backend descendants and removed each command cgroup after
+  successful completion, timeout, output overflow, and cancellation.
 - The 0.1.0→0.1.1 Arch package lifecycle passed in an isolated QEMU TCG guest:
   no automatic service start/enable, actual user-manager reads, cross-user/root
   denial, pacman-lock preservation, explicit service lifecycle, reinstall,
@@ -48,12 +54,9 @@
 
 ## Partial / next
 
-1. Validate public Flatpak catalog compatibility against an explicitly selected
-   existing system remote and record its cache and network behavior.
-2. Extend process-group cancellation to cgroup/transaction ownership before
-   permitting mutations or claiming transactional recovery; detached processes
-   and actual transaction interruption remain outside the current read-only tests.
-3. Design/test a narrow privileged helper, OS authorization and consent binding,
+1. Integrate delegated cgroup ownership with the packaged service and define
+   transaction ownership before enabling production mutations.
+2. Design/test a narrow privileged helper, OS authorization and consent binding,
    system-wide transaction coordination and verified install/remove semantics.
 
 ## Planned / deferred

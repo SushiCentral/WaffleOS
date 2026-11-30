@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -26,6 +27,7 @@ import validate_arch as native
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = "WAFFLE_VM_RESULT="
+BACKEND_CGROUP_TEST = "process::tests::delegated_cgroup_stops_detached_backend_descendants"
 
 
 def command(args: list[str], *, timeout: int = 120, ok: bool = True, **kwargs) -> subprocess.CompletedProcess:
@@ -54,13 +56,13 @@ def stage_guest_executable(source: Path, destination: Path) -> None:
     native.require(
         stat.S_ISREG(source_info.st_mode) and source_info.st_uid == 10001
         and bool(stat.S_IMODE(source_info.st_mode) & 0o111),
-        "Built guest CLI is not a user-owned executable file.",
+        "Built guest executable is not a user-owned executable file.",
     )
-    native.require(destination.parent.is_dir() and not destination.parent.is_symlink(), "Guest CLI destination is unsafe.")
+    native.require(destination.parent.is_dir() and not destination.parent.is_symlink(), "Guest executable destination is unsafe.")
     if destination.exists() or destination.is_symlink():
         native.require(
             not destination.is_symlink() and stat.S_ISREG(destination.lstat().st_mode),
-            "Existing guest CLI destination is unsafe.",
+            "Existing guest executable destination is unsafe.",
         )
 
     descriptor, temporary_name = tempfile.mkstemp(prefix=".wafflectl-", dir=destination.parent)
@@ -78,8 +80,47 @@ def stage_guest_executable(source: Path, destination: Path) -> None:
     native.require(
         stat.S_ISREG(installed.st_mode) and installed.st_uid == 0 and installed.st_gid == 0
         and stat.S_IMODE(installed.st_mode) == 0o755,
-        "Guest CLI permissions differ from the fixed root-owned executable contract.",
+        "Guest executable permissions differ from the fixed root-owned executable contract.",
     )
+
+
+def cargo_test_executable(output: str, manifest: Path) -> Path:
+    """Select exactly the package-engine library test harness from Cargo JSON."""
+    manifest = manifest.resolve()
+    executables: list[Path] = []
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise native.ValidationError("Cargo test output was not valid JSON.") from error
+        if not isinstance(message, dict) or message.get("reason") != "compiler-artifact":
+            continue
+        target = message.get("target")
+        profile = message.get("profile")
+        if not isinstance(target, dict) or not isinstance(profile, dict):
+            continue
+        kind = target.get("kind")
+        if not isinstance(kind, list):
+            continue
+        try:
+            artifact_manifest = Path(message["manifest_path"]).resolve()
+        except (KeyError, TypeError, OSError):
+            continue
+        executable = message.get("executable")
+        if (
+            artifact_manifest == manifest
+            and target.get("name") == "waffle_package_engine"
+            and "lib" in kind
+            and target.get("test") is True
+            and profile.get("test") is True
+            and isinstance(executable, str)
+            and executable
+        ):
+            executables.append(Path(executable))
+    native.require(len(executables) == 1, "Cargo did not produce exactly one package-engine library test executable.")
+    return executables[0]
 
 
 def require_guest() -> None:
@@ -275,14 +316,94 @@ def authorized_upgrade_guest() -> int:
         subprocess.run(["systemctl", "poweroff"], check=False, timeout=30)
 
 
-def outer(archive: Path | None, upgrade: Path | None = None, *, authorized_upgrade: bool = False) -> int:
+def backend_cgroup_guest() -> int:
+    require_guest()
+    native.require(
+        "waffle.backend-cgroup=1" in Path("/proc/cmdline").read_text().split(),
+        "Backend-cgroup VM marker is missing.",
+    )
+    report = {"schema_version": 1, "status": "failed", "observations": {}}
+    try:
+        executable = Path("/opt/waffle-tests/waffle-package-engine-tests")
+        executable_info = executable.lstat()
+        native.require(
+            stat.S_ISREG(executable_info.st_mode)
+            and executable_info.st_uid == 0
+            and executable_info.st_gid == 0
+            and stat.S_IMODE(executable_info.st_mode) == 0o755,
+            "Staged package-engine test executable differs from the root-owned contract.",
+        )
+        result = command(
+            [
+                "systemd-run", "--wait", "--pipe", "--quiet",
+                "--uid=waffle", "--property=Delegate=yes",
+                "--property=Type=exec", "--property=RuntimeMaxSec=120",
+                "--unit=waffle-backend-cgroup-test.service",
+                "--collect",
+                str(executable), BACKEND_CGROUP_TEST,
+                "--ignored", "--exact", "--nocapture",
+            ],
+            timeout=300,
+            capture_output=True,
+            text=True,
+            ok=False,
+        )
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        captured = f"stdout:\n{stdout}\nstderr:\n{stderr}"
+        captured_bytes = captured.encode("utf-8", errors="replace")
+        observations = report["observations"]
+        observations["delegated_cgroup_test"] = {
+            "test": BACKEND_CGROUP_TEST,
+            "unit": "waffle-backend-cgroup-test.service",
+            "exit_code": result.returncode,
+            "output": captured_bytes[-8192:].decode("utf-8", errors="replace"),
+            "output_truncated": len(captured_bytes) > 8192,
+        }
+        native.require(len(captured_bytes) <= 65536, "Delegated-cgroup test output exceeded the fixed capture limit.")
+        passed_summary = re.search(
+            r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in [0-9.]+s\s*$",
+            captured,
+        )
+        native.require(
+            result.returncode == 0 and passed_summary is not None
+            and "delegated_cgroup_stops_detached_backend_descendants: PASS" in stdout,
+            "Delegated-cgroup test did not report a completed fixture and exactly one passed test.",
+        )
+        observations["delegated_cgroup_test"]["status"] = "passed"
+        report["status"] = "passed"
+        return 0
+    except (native.ValidationError, OSError, ValueError, subprocess.SubprocessError) as error:
+        report["error"] = str(error)
+        return 1
+    finally:
+        print(MARKER + json.dumps(report, separators=(",", ":")), flush=True)
+        subprocess.run(["systemctl", "poweroff"], check=False, timeout=30)
+
+
+def outer(
+    archive: Path | None,
+    upgrade: Path | None = None,
+    *,
+    authorized_upgrade: bool = False,
+    backend_cgroup: bool = False,
+) -> int:
     require_container()
     native.require(
-        (authorized_upgrade and archive is None and upgrade is None)
-        or (not authorized_upgrade and archive is not None and archive.is_file()
-            and archive.name.endswith(".pkg.tar.zst")),
-        "Select a local development package or the authorized-upgrade fixture.",
+        (
+            authorized_upgrade and not backend_cgroup and archive is None and upgrade is None
+        )
+        or (
+            backend_cgroup and not authorized_upgrade and archive is None and upgrade is None
+        )
+        or (
+            not authorized_upgrade and not backend_cgroup
+            and archive is not None and archive.is_file()
+            and archive.name.endswith(".pkg.tar.zst")
+        ),
+        "Select a local development package, the authorized-upgrade fixture, or the backend-cgroup fixture.",
     )
+    native.require(not (authorized_upgrade and backend_cgroup), "Select only one special VM fixture.")
     native.require(upgrade is None or (upgrade.is_file() and upgrade.name.endswith(".pkg.tar.zst")), "Supply a second local development package for upgrade testing.")
     # Keep downloads outside the test user's private home so pacman's separate
     # download UID can traverse the path without weakening home permissions.
@@ -291,8 +412,9 @@ def outer(archive: Path | None, upgrade: Path | None = None, *, authorized_upgra
     # Every run gets a fresh directory; partially provisioned roots are preserved.
     workspace.mkdir(mode=0o755, parents=True)
     print(f"VM evidence directory: {workspace}", flush=True)
+    use_upgrade_template = authorized_upgrade or backend_cgroup
     checkpoint = ROOT / ".local" / (
-        "prepared-upgrade-vm-root.json" if authorized_upgrade else "prepared-vm-root.json"
+        "prepared-upgrade-vm-root.json" if use_upgrade_template else "prepared-vm-root.json"
     )
     if checkpoint.exists():
         native.require(not checkpoint.is_symlink() and checkpoint.stat().st_uid == 0 and not checkpoint.stat().st_mode & 0o022, "Unsafe prepared-root checkpoint.")
@@ -318,7 +440,7 @@ def outer(archive: Path | None, upgrade: Path | None = None, *, authorized_upgra
         provision_config = workspace / "pacman-provision.conf"
         provision_config.write_text("\n".join(line for line in Path("/etc/pacman.conf").read_text().splitlines() if not (line.lstrip().startswith("NoExtract") and ("etc/pacman.conf" in line or "etc/pacman.d/mirrorlist" in line))) + "\n")
         packages = ["base", "linux", "python"]
-        if authorized_upgrade:
+        if use_upgrade_template:
             packages.extend(["sudo", "zstd"])
         command(["pacman", "--config", str(provision_config), "--root", str(rootfs), "--dbpath", str(rootfs / "var/lib/pacman"), "--cachedir", "/var/cache/pacman/pkg", "--gpgdir", "/etc/pacman.d/gnupg", "-Sy", "--noconfirm", *packages], timeout=900)
         command(["chroot", str(rootfs), "systemd-sysusers"])
@@ -354,6 +476,32 @@ def outer(archive: Path | None, upgrade: Path | None = None, *, authorized_upgra
             "-o", str(helper), "-lalpm",
         ], capture_output=True, text=True)
         helper.chmod(0o755)
+    if backend_cgroup:
+        cargo_target = workspace / "cargo-target"
+        cargo_target.mkdir(mode=0o700)
+        os.chown(cargo_target, 10001, 10001)
+        build = command(
+            [
+                "runuser", "-u", "waffle", "--", "env",
+                "CARGO_HOME=/home/waffle/.cargo",
+                "cargo", "test", "-p", "waffle-package-engine", "--lib",
+                "--locked", "--no-run", "--message-format=json",
+                "--target-dir", str(cargo_target),
+            ],
+            timeout=900,
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+        )
+        executable = cargo_test_executable(
+            build.stdout,
+            ROOT / "crates/waffle-package-engine/Cargo.toml",
+        )
+        native.require(
+            executable.resolve(strict=True).is_relative_to(cargo_target.resolve(strict=True)),
+            "Cargo test executable is outside the private target directory.",
+        )
+        stage_guest_executable(executable, tests / "waffle-package-engine-tests")
     if archive is not None:
         shutil.copyfile(archive, tests / "package.pkg.tar.zst")
         (tests / "package.sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "\n")
@@ -361,7 +509,11 @@ def outer(archive: Path | None, upgrade: Path | None = None, *, authorized_upgra
         shutil.copyfile(upgrade, tests / "upgrade.pkg.tar.zst")
         (tests / "upgrade.pkg.tar.sha256").write_text(hashlib.sha256(upgrade.read_bytes()).hexdigest() + "\n")
     unit_path = rootfs / "etc/systemd/system/waffle-validation.service"
-    guest_mode = "--guest-authorized-upgrade" if authorized_upgrade else "--guest"
+    guest_mode = (
+        "--guest-authorized-upgrade" if authorized_upgrade
+        else "--guest-backend-cgroup" if backend_cgroup
+        else "--guest"
+    )
     unit_path.write_text("[Unit]\nDescription=Disposable Waffle validation\nWants=systemd-logind.service\nAfter=systemd-logind.service\n[Service]\nType=oneshot\n"
                          f"ExecStart=/usr/bin/python -u /opt/waffle-tests/validate_system.py {guest_mode}\n"
                          "TimeoutStartSec=600\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
@@ -391,6 +543,8 @@ def outer(archive: Path | None, upgrade: Path | None = None, *, authorized_upgra
     kernel_args = "root=/dev/vda rw console=ttyS0 panic=-1 waffle.validation=1 systemd.show_status=1"
     if authorized_upgrade:
         kernel_args += " waffle.upgrade-test=1"
+    if backend_cgroup:
+        kernel_args += " waffle.backend-cgroup=1"
     with (workspace / "serial.log").open("wb") as log:
         result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "1024", "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
     serial = (workspace / "serial.log").read_text(errors="replace")
@@ -408,7 +562,9 @@ def main() -> int:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--guest", action="store_true")
     target.add_argument("--guest-authorized-upgrade", action="store_true", help=argparse.SUPPRESS)
+    target.add_argument("--guest-backend-cgroup", action="store_true", help=argparse.SUPPRESS)
     target.add_argument("--authorized-upgrade", action="store_true", help="Run the upgrade fixture in an isolated QEMU guest.")
+    target.add_argument("--backend-cgroup", action="store_true", help="Run the delegated-backend-cgroup test in an isolated QEMU guest.")
     target.add_argument("--package", type=Path)
     parser.add_argument("--upgrade", type=Path, help="Optional second reviewed local package, for real version-upgrade testing.")
     args = parser.parse_args()
@@ -421,6 +577,12 @@ def main() -> int:
             if args.guest_authorized_upgrade:
                 return authorized_upgrade_guest()
             return outer(None, authorized_upgrade=True)
+        if args.guest_backend_cgroup:
+            native.require(args.upgrade is None, "Backend-cgroup fixtures use fixed test sources.")
+            return backend_cgroup_guest()
+        if args.backend_cgroup:
+            native.require(args.upgrade is None, "Backend-cgroup fixtures use fixed test sources.")
+            return outer(None, backend_cgroup=True)
         return outer(args.package.resolve(), args.upgrade.resolve() if args.upgrade else None)
     except (native.ValidationError, OSError, ValueError, StopIteration, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
