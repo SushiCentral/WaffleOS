@@ -27,6 +27,7 @@ class PackageTests(unittest.TestCase):
                 names = tar.getnames()
                 self.assertTrue(any(name.endswith("/Cargo.lock") for name in names))
                 self.assertTrue(any(name.endswith("/LICENSE") for name in names))
+                self.assertTrue(any(name.endswith("/native/upgrade_preview.c") for name in names))
                 self.assertFalse(any(set(Path(name).parts) & {".local", ".git", "target", "__pycache__"} for name in names))
                 self.assertTrue(all(member.uid == 0 and member.mtime == 0 for member in tar.getmembers()))
             with self.assertRaises(FileExistsError):

@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "platform": "Isolated Arch Linux x86-64 QEMU guest",
+  "kernel": "7.3.6-arch1-1",
+  "qemu": "QEMU emulator version 11.1.3",
+  "unit": "waffle-backend-cgroup-test.service",
+  "test": "process::tests::delegated_cgroup_stops_detached_backend_descendants",
+  "test_exit_code": 0,
+  "elapsed_seconds": 5.72,
+  "scenarios": [
+    {
+      "scenario": "success_after_leader_exit",
+      "guest_pid": 284,
+      "detached_descendant_stopped": true,
+      "per_command_cgroup_removed": true
+    },
+    {
+      "scenario": "timeout",
+      "guest_pid": 287,
+      "detached_descendant_stopped": true,
+      "per_command_cgroup_removed": true
+    },
+    {
+      "scenario": "output_overflow",
+      "guest_pid": 291,
+      "detached_descendant_stopped": true,
+      "per_command_cgroup_removed": true
+    },
+    {
+      "scenario": "cancellation",
+      "guest_pid": 295,
+      "detached_descendant_stopped": true,
+      "per_command_cgroup_removed": true
+    }
+  ],
+  "workspace_checks": {
+    "rust_tests_passed": 38,
+    "python_tests_passed": 26,
+    "formatting": "passed",
+    "clippy": "passed",
+    "unmarked_linux_container": "fixture refused before cgroup writes"
+  },
+  "scope": "Test-only delegated cgroup v2 backend supervision. The test checked process exit and cgroup removal before systemd unit cleanup."
+}

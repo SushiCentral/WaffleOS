@@ -17,6 +17,9 @@ fn parse(args: &[String]) -> Result<Operation> {
     match args {
         [command] if command == "health" => Ok(Operation::Health {}),
         [command] if command == "system-info" => Ok(Operation::SystemInfo {}),
+        [command] if command == "installed" => Ok(Operation::Installed {}),
+        [command] if command == "updates" => Ok(Operation::Updates {}),
+        [command] if command == "upgrade-preview" => Ok(Operation::UpgradePreview {}),
         [command, query] if command == "search" => Ok(Operation::Search {
             query: PackageQuery {
                 query: query.clone(),
@@ -39,7 +42,7 @@ fn parse(args: &[String]) -> Result<Operation> {
 fn usage() -> WaffleError {
     WaffleError::new(
         ErrorCode::InvalidInput,
-        "Usage: waffle-client health | system-info | search [system|flatpak] TEXT | metadata system|flatpak ID",
+        "Usage: waffle-client health | system-info | installed | updates | upgrade-preview | search [system|flatpak] TEXT | metadata system|flatpak ID",
     )
 }
 
@@ -85,5 +88,32 @@ mod tests {
         assert!(parse(&["install".into(), "bash".into()]).is_err());
         assert!(parse(&["search".into(), "aur".into(), "bash".into()]).is_err());
         assert!(parse(&["health".into()]).is_ok());
+    }
+
+    #[test]
+    fn installed_accepts_no_arguments() {
+        assert!(matches!(
+            parse(&["installed".into()]),
+            Ok(Operation::Installed {})
+        ));
+        assert!(parse(&["installed".into(), "bash".into()]).is_err());
+    }
+
+    #[test]
+    fn updates_accepts_no_arguments() {
+        assert!(matches!(
+            parse(&["updates".into()]),
+            Ok(Operation::Updates {})
+        ));
+        assert!(parse(&["updates".into(), "--refresh".into()]).is_err());
+    }
+
+    #[test]
+    fn upgrade_preview_accepts_no_arguments() {
+        assert!(matches!(
+            parse(&["upgrade-preview".into()]),
+            Ok(Operation::UpgradePreview {})
+        ));
+        assert!(parse(&["upgrade-preview".into(), "--apply".into()]).is_err());
     }
 }

@@ -7,7 +7,7 @@ pkgdesc='Read-only Waffle service and diagnostic client for Arch Linux'
 arch=('x86_64')
 license=('Apache-2.0' 'MIT' 'Unicode-3.0')
 depends=('glibc' 'gcc-libs' 'pacman' 'systemd')
-makedepends=('rust>=1.94' 'python')
+makedepends=('rust>=1.94' 'python' 'gcc')
 optdepends=('flatpak: read an explicitly configured existing system remote')
 options=('!debug' '!lto')
 source=("${pkgname}-${pkgver}.tar.gz")
@@ -15,13 +15,14 @@ sha256sums=('@SOURCE_SHA256@')
 
 build() {
     cd "${srcdir}/${pkgname}-${pkgver}"
-    cargo build --release --locked --workspace
+    cargo build --release --locked --workspace --features waffle-package-engine/packaged-preview
+    cc -std=c17 -Wall -Wextra -Werror -O2 crates/waffle-package-engine/native/upgrade_preview.c -o target/release/waffle-upgrade-preview -lalpm
     python scripts/arch_package.py licenses
 }
 
 check() {
     cd "${srcdir}/${pkgname}-${pkgver}"
-    cargo test --release --locked --workspace
+    cargo test --release --locked --workspace --features waffle-package-engine/packaged-preview
     python -m unittest discover -s scripts/tests -v
 }
 

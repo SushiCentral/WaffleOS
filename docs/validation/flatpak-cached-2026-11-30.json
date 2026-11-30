@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "platform": "Arch Linux x86_64 in a disposable Docker container",
+  "isolation": {
+    "docker_network": "none",
+    "interfaces": [
+      "lo"
+    ],
+    "transport": "IPv4 loopback during warm-up",
+    "public_catalog_access": "outside the scope of this run"
+  },
+  "fixture": {
+    "flatpak": "Flatpak 1.18.6",
+    "remote": "waffle-test-http",
+    "public_key_fingerprint": "AACD231F2CB8AA6A2C16933A243050A24F3FA6A7",
+    "signature_verification": {
+      "gpg_verify": true,
+      "gpg_verify_summary": true,
+      "bypass_flags_used": false
+    },
+    "cache_owner_uid": 10001,
+    "server_stopped_before_cached_command": true,
+    "http_requests_during_warmup": 3,
+    "catalog_row": "org.example.WaffleTest\tWaffleTest\t\t\tx86_64\tstable\n",
+    "warmup_catalog_sha256": "db84c43599ba3899c0c852264b8ae664ae306e05e26ea6fe95ad0394101738fd",
+    "cached_catalog_sha256": "db84c43599ba3899c0c852264b8ae664ae306e05e26ea6fe95ad0394101738fd",
+    "cached_exit_code": 0,
+    "remote_config_unchanged_during_native_run": true
+  },
+  "unwarmed_user": {
+    "uid": 10002,
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "error: Unable to load summary from remote waffle-test-http: No cached summary for remote 'waffle-test-http'\n"
+  },
+  "installed_apps_and_runtimes": {
+    "uid": 10001,
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "workspace_tests": {
+    "rust_passed": 38,
+    "python_passed": 23,
+    "opt_in_native_passed": 4
+  },
+  "native_validation": {
+    "schema_version": 1,
+    "started_utc": "2026-11-30T17:33:15.635759+00:00",
+    "status": "passed",
+    "checks": [
+      {
+        "name": "runner safety",
+        "exit_code": 0,
+        "seconds": 0.467
+      },
+      {
+        "name": "formatting",
+        "exit_code": 0,
+        "seconds": 0.166
+      },
+      {
+        "name": "clippy",
+        "exit_code": 0,
+        "seconds": 0.318
+      },
+      {
+        "name": "locked build",
+        "exit_code": 0,
+        "seconds": 8.621
+      },
+      {
+        "name": "offline upgrade-preview ALPM fixtures",
+        "exit_code": 0,
+        "seconds": 3.592
+      },
+      {
+        "name": "unit and protocol tests",
+        "exit_code": 0,
+        "seconds": 4.176
+      },
+      {
+        "name": "native pacman",
+        "exit_code": 0,
+        "seconds": 2.586
+      },
+      {
+        "name": "native Flatpak",
+        "exit_code": 0,
+        "seconds": 0.166
+      }
+    ],
+    "observations": {
+      "native_client_daemon": "passed",
+      "system_package": "core/bash",
+      "installed_packages": 288,
+      "installed_packages_truncated": false,
+      "available_updates": 0,
+      "available_updates_truncated": false,
+      "pacman_updates_exit_code": 1,
+      "upgrade_preview": {
+        "status": "resolved",
+        "additions": 0,
+        "removals": 0,
+        "replacements": 0,
+        "database_unchanged": true
+      },
+      "socket_mode": "0600",
+      "directory_mode": "0700",
+      "flatpak_package": "org.example.WaffleTest/x86_64/stable",
+      "malformed_protocol": "passed",
+      "duplicate_start": "passed",
+      "sigterm_sigint_cleanup": "passed",
+      "path_collision_preserved": "passed",
+      "unsafe_runtime_refused": "passed"
+    },
+    "limitations": [
+      "Container runs do not validate VM boot, systemd, cross-user credentials or recovery.",
+      "Flatpak is tested only when an existing remote is explicitly selected."
+    ],
+    "versions": {
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Arch Linux rust 1:1.100.1-1)",
+      "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05) (Arch Linux rust 1:1.100.1-1)",
+      "pacman": ".--.                  Pacman v7.1.0 - libalpm v16.0.1\n/ _.-' .-.  .-.  .-.   Copyright (C) 2006-2025 Pacman Development Team\n\\  '-. '-'  '-'  '-'   Copyright (C) 2002-2006 Judd Vinet\n '--'\n                       This program may be freely redistributed under\n                       the terms of the GNU General Public License.",
+      "flatpak": "Flatpak 1.18.6"
+    },
+    "finished_utc": "2026-11-30T17:33:38.877720+00:00"
+  }
+}

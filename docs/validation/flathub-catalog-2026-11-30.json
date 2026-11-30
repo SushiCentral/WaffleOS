@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "platform": "Arch Linux x86-64 in a disposable Docker container",
+  "remote_configuration": "Existing signed system Flathub remote",
+  "outage_method": "Disconnected the container from its only external network and confirmed the loopback interface remained",
+  "online_catalog": {
+    "remote": "flathub",
+    "url": "https://dl.flathub.org/repo/",
+    "gpg_verify": true,
+    "gpg_verify_summary": true,
+    "config_sha256": "ac6febaea7551118fb4077ab46b5d69107145a897443d6c915a06431361657ad",
+    "interfaces": [
+      "lo",
+      "eth0"
+    ],
+    "reader_uid": 10001,
+    "cold_online_cached": {
+      "exit_code": 1,
+      "seconds": 0.109,
+      "bytes": 0,
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr": "error: Unable to load summary from remote flathub: No cached summary for remote 'flathub'\n",
+      "calculator_present": false
+    },
+    "online_warmup": {
+      "exit_code": 0,
+      "seconds": 1.417,
+      "bytes": 183396,
+      "rows": 3574,
+      "sha256": "27711de8175adb4eb397fcbd04f0998026ac8e9e8cadf86e4bb70f33a682ad1e",
+      "stderr": "",
+      "calculator_present": true
+    },
+    "warm_online_cached": {
+      "exit_code": 0,
+      "seconds": 0.211,
+      "bytes": 183396,
+      "rows": 3574,
+      "sha256": "27711de8175adb4eb397fcbd04f0998026ac8e9e8cadf86e4bb70f33a682ad1e",
+      "stderr": "",
+      "calculator_present": true
+    },
+    "remote_configuration_unchanged": true
+  },
+  "offline_catalog": {
+    "interfaces": [
+      "lo"
+    ],
+    "cached_exit_code": 0,
+    "catalog_rows": 3574,
+    "catalog_bytes": 183396,
+    "catalog_sha256": "27711de8175adb4eb397fcbd04f0998026ac8e9e8cadf86e4bb70f33a682ad1e",
+    "seconds": 0.118,
+    "remote_configuration_unchanged": true,
+    "installed_flatpak_refs": 0,
+    "catalog_matches_online_cache": true
+  },
+  "cli_probes": [
+    {
+      "case": "warm_online",
+      "uid": 10001,
+      "interfaces": [
+        "lo",
+        "eth0"
+      ],
+      "search": {
+        "status": "ok",
+        "matching_ids": [
+          "org.gnome.Calculator/x86_64/stable"
+        ],
+        "provider_failures": 0
+      },
+      "metadata": {
+        "status": "ok",
+        "package": {
+          "id": "org.gnome.Calculator/x86_64/stable",
+          "name": "Calculator",
+          "summary": null,
+          "source": "flatpak",
+          "version": null,
+          "installed": null,
+          "origin": "flathub"
+        }
+      },
+      "remote_configuration_unchanged": true
+    },
+    {
+      "case": "cold_online",
+      "uid": 10002,
+      "interfaces": [
+        "lo",
+        "eth0"
+      ],
+      "search": {
+        "status": "error",
+        "code": "backend_failure"
+      },
+      "metadata": {
+        "status": "error",
+        "code": "backend_failure"
+      },
+      "remote_configuration_unchanged": true
+    },
+    {
+      "case": "warm_offline",
+      "uid": 10001,
+      "interfaces": [
+        "lo"
+      ],
+      "search": {
+        "status": "ok",
+        "matching_ids": [
+          "org.gnome.Calculator/x86_64/stable"
+        ],
+        "provider_failures": 0
+      },
+      "metadata": {
+        "status": "ok",
+        "package": {
+          "id": "org.gnome.Calculator/x86_64/stable",
+          "name": "Calculator",
+          "summary": null,
+          "source": "flatpak",
+          "version": null,
+          "installed": null,
+          "origin": "flathub"
+        }
+      },
+      "remote_configuration_unchanged": true
+    },
+    {
+      "case": "cold_offline",
+      "uid": 10002,
+      "interfaces": [
+        "lo"
+      ],
+      "search": {
+        "status": "error",
+        "code": "backend_failure"
+      },
+      "metadata": {
+        "status": "error",
+        "code": "backend_failure"
+      },
+      "remote_configuration_unchanged": true
+    }
+  ],
+  "offline_native_flatpak": {
+    "test": "flatpak_cached_catalog_then_metadata",
+    "exit_code": 0
+  },
+  "workspace_tests": {
+    "rust_passed": 38,
+    "python_passed": 23,
+    "opt_in_native_passed": 4
+  },
+  "native_validation": {
+    "schema_version": 1,
+    "started_utc": "2026-11-30T17:55:44.256331+00:00",
+    "status": "passed",
+    "checks": [
+      {
+        "name": "runner safety",
+        "exit_code": 0,
+        "seconds": 0.618
+      },
+      {
+        "name": "formatting",
+        "exit_code": 0,
+        "seconds": 0.216
+      },
+      {
+        "name": "clippy",
+        "exit_code": 0,
+        "seconds": 12.132
+      },
+      {
+        "name": "locked build",
+        "exit_code": 0,
+        "seconds": 0.28
+      },
+      {
+        "name": "offline upgrade-preview ALPM fixtures",
+        "exit_code": 0,
+        "seconds": 2.834
+      },
+      {
+        "name": "unit and protocol tests",
+        "exit_code": 0,
+        "seconds": 15.034
+      },
+      {
+        "name": "native pacman",
+        "exit_code": 0,
+        "seconds": 1.876
+      },
+      {
+        "name": "native Flatpak",
+        "exit_code": 0,
+        "seconds": 0.368
+      }
+    ],
+    "observations": {
+      "native_client_daemon": "passed",
+      "system_package": "core/bash",
+      "installed_packages": 288,
+      "installed_packages_truncated": false,
+      "available_updates": 0,
+      "available_updates_truncated": false,
+      "pacman_updates_exit_code": 1,
+      "upgrade_preview": {
+        "status": "resolved",
+        "additions": 0,
+        "removals": 0,
+        "replacements": 0,
+        "database_unchanged": true
+      },
+      "socket_mode": "0600",
+      "directory_mode": "0700",
+      "flatpak_package": "app.organicmaps.desktop/x86_64/stable",
+      "malformed_protocol": "passed",
+      "duplicate_start": "passed",
+      "sigterm_sigint_cleanup": "passed",
+      "path_collision_preserved": "passed",
+      "unsafe_runtime_refused": "passed"
+    },
+    "limitations": [
+      "Container runs do not validate VM boot, systemd, cross-user credentials or recovery.",
+      "Flatpak is tested only when an existing remote is explicitly selected."
+    ],
+    "versions": {
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Arch Linux rust 1:1.100.1-1)",
+      "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05) (Arch Linux rust 1:1.100.1-1)",
+      "pacman": ".--.                  Pacman v7.1.0 - libalpm v16.0.1\n/ _.-' .-.  .-.  .-.   Copyright (C) 2006-2025 Pacman Development Team\n\\  '-. '-'  '-'  '-'   Copyright (C) 2002-2006 Judd Vinet\n '--'\n                       This program may be freely redistributed under\n                       the terms of the GNU General Public License.",
+      "flatpak": "Flatpak 1.18.6"
+    },
+    "finished_utc": "2026-11-30T17:56:20.041344+00:00"
+  },
+  "scope": "One public remote and Flatpak version. The outage check used a freshly warmed cache."
+}
