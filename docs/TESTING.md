@@ -6,8 +6,43 @@ Each run below records one version, toolchain and test environment. The October
 API 2 work and November Arch experiments developed independently. Their original
 test counts describe those revisions. For the combined workspace, run the
 [development checks](DEVELOPMENT.md#checks) and [native validation](../validation/arch/README.md).
-The installed package upgrade, synthetic full-system upgrade and delegated
-cgroup validation are three separate guest tests.
+The installed package upgrade, synthetic full-system upgrade, delegated
+cgroup and signed user Flatpak tests each run in separate guests.
+
+## Signed user Flatpak guest — 26 December 2026
+
+The [guest report](validation/flatpak-transactions-http-2026-12-26.json)
+covers `17d4ae7`. QEMU booted a private Arch installation with no network
+adapter, kernel 7.2.11-arch1-1 and Flatpak 1.18.4. A separate setup unit created
+a signed repository for the test user. Waffle compared exact plans and
+installed both app and runtime. The following checks passed.
+
+- A plan missing its runtime was rejected. A new app commit added network
+  access and required a second review. The previous approval was refused.
+- A deliberate HTTP 404 after approval blocked more work. Verification found
+  the original deployment intact. A new request needed new consent.
+- The successful install and update reported 396,771 and 394,246 bytes
+  transferred. The HTTP fixture served 393,748 and 393,602 payload bytes.
+  These counters measure different things. Removal transferred zero bytes.
+- App-only removal preserved the runtime. Injecting a lost final journal
+  write caused quarantine after restart. Reconciliation verified the full
+  result, persisted it, and did not repeat removal.
+
+The earlier file-backed guest also passed with zero HTTP transfer. The HTTP
+run uses a loopback-only repository and the signed Arch package snapshot.
+The root preparation hooks for temporary files, the journal catalog and
+the default initramfs reported errors in the container chroot. The test
+runner's separately built initramfs booted successfully. Bubblewrap warned
+about missing namespaces during preliminary Docker probes. The guest ran
+without changing any host namespace or privilege settings.
+
+## Hosted checks on the merged workspace — 26 December 2026
+
+[GitHub Actions run 52004159957](https://github.com/SushiCentral/WaffleOS/actions/runs/52004159957)
+passed all five jobs for the push of `0aaf7e7` to `main`. Windows and
+Ubuntu each passed on Rust 1.94.1 and stable. Native Arch reads, daemon
+lifecycle and the signed Flatpak cache passed in the isolated container.
+This result covers the merge before the Step 4 work. Guest tests run separately.
 
 ## Combined Foundation 0.2.0 and API 2 — 26 December 2026
 

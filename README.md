@@ -109,11 +109,12 @@ test the portable Rust workspace.
 | pacman and Flatpak catalogs | Search and metadata for pacman and one configured Flatpak remote. See [dated cache tests](docs/TESTING.md). |
 | Installed packages | Paged Arch and Flatpak inventory with explicit installation scope |
 | Arch updates and full-upgrade preview | Read existing repository data without applying a plan |
-| Transaction review and journal | Separate library tested with simulated backends |
+| Transaction review and journal | Separate library with exact plan review, journal replay and read-only reconciliation |
+| User Flatpak transactions | Opt-in [signed fixture in QEMU](validation/arch/README.md#per-user-flatpak-transaction-guest) for install, update and removal |
 | VM-only approved upgrade | Opt-in [QEMU experiment](validation/arch/README.md#authorized-upgrade-guest) with live progress and interruption reporting |
 | Package installation, removal, refresh and applying updates via the daemon | Planned, along with OS authorization and a privileged service |
 | Arch package and opt-in systemd user unit | [Package validation](packaging/README.md) is separate from the [installed VM lifecycle](docs/TESTING.md). |
-| GitHub checks | Workflow for Windows, Linux and native Arch. Local results are recorded separately from hosted runs. |
+| GitHub checks | [Five hosted checks passed on `0aaf7e7`](https://github.com/SushiCentral/WaffleOS/actions/runs/52004159957). See [Testing](docs/TESTING.md) for later local changes. |
 | ISO, Btrfs recovery, GRUB, Calamares, desktop branding | Planned |
 
 Search results identify their source and origin; an origin is not a trust

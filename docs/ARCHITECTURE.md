@@ -24,13 +24,15 @@ by being unrepresentable in the operation enum; unknown operations are rejected.
 | waffle-package-engine | Provider boundary, read coordination, native adapters, injectable runners |
 | waffle-client | Authenticated client, diagnostic CLI and a separate opt-in VM test CLI |
 | waffled | Dispatcher, bounded Linux listener, signal shutdown |
-| waffle-transactions | Internal typed plans, consent/state coordinator and durable Linux journal; simulated backend tests only |
+| waffle-transactions | Internal typed plans, consent/state coordinator and durable Linux journal, verified reconciliation and an isolated Flatpak test adapter |
 
 Package values live in the API crate so clients do not depend on process/provider
 implementation. The transaction contract is a separate tested library with no
-daemon registration or native writable adapter; see [TRANSACTIONS.md](TRANSACTIONS.md).
-Unit tests live with their crates. Native integration tests live under the
-package-engine crate.
+daemon registration. The [transaction fixture](TRANSACTIONS.md#signed-per-user-flatpak-guest)
+links a test-only Rust adapter into the integration test executable. It talks
+to libflatpak through a fixed Python worker. The package-engine and transaction
+crates each have opt-in native tests. Production binaries contain no worker
+entry point or registration.
 
 ## Discovery and lifecycle
 

@@ -15,7 +15,7 @@ the ordinary native tools and can also run `python scripts/validate_package.py`.
 The system-tests image adds QEMU for the optional guests. A separate package
 image is convenient for a dedicated build but unnecessary for this setup.
 Rebuild the base and any derived images when the source changes. Each image
-contains a copy of the source. For one revision, all three guest tests can
+contains a copy of the source. For one revision, all four guest tests can
 share a single system-tests image and use separate containers.
 
 `docker system df -v` shows shared image layers and each container's writable
@@ -206,7 +206,7 @@ See [packaging](../../packaging/README.md) for scope and VM install/removal step
 ## Shared guest image
 
 Build this once per source revision after building the native validation
-image. Each of the three guest commands below starts from this same image.
+image. Each of the four guest commands below starts from this same image.
 Run one guest at a time. Keep the container until you have saved its evidence.
 
 ```text
@@ -246,6 +246,29 @@ image if the guest kernel no longer matches the modules in the container.
 For reproducibility the December validation used the signed Arch archive for
 26 October 2026 with kernel 7.2.11-arch1-1. That snapshot is for reproducing
 the historical fixture only.
+
+## Per-user Flatpak transaction guest
+
+Use the [shared guest image](#shared-guest-image) built from the current
+revision. This optional guest adds Flatpak, Python GObject and GnuPG to its
+private Arch root. Its package cache, signing keys and installed applications
+are disposable. The container may need network access to provision the guest.
+The QEMU machine itself boots without a network adapter or shared directories.
+Its internal HTTP fixture binds only to `127.0.0.1:39681` and is stopped after
+each worker invocation. The signed repository is rebuilt in each fresh guest.
+
+```sh
+docker run --init --pids-limit=640 --name waffle-flatpak-transactions --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --env CARGO_BUILD_JOBS=1 --memory=2g --cpus=2 waffle-arch-system:local python scripts/validate_system.py --flatpak-transactions
+```
+
+Use a fresh container name and copy out only the generated `validation.json`
+after the run. The guest runs repository setup and the Rust integration test
+as the ordinary `waffle` account in separate systemd units. The test owns
+a private home, XDG directories, installation, repository and transaction
+journal. It never starts a production daemon or launches the test app.
+The [transaction contract](../../docs/TRANSACTIONS.md) explains the review,
+failure and recovery checks. Host-side Python tests exercise the refusal
+paths without booting QEMU or requiring the Flatpak Python bindings.
 
 ## Backend cgroup guest
 

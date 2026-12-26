@@ -1,7 +1,7 @@
 # Transaction contract and execution boundaries
 
-The `waffle-transactions` library implements the 27 October 2026 design and uses
-simulated backends in tests. The daemon does not depend on this library. API 2
+The `waffle-transactions` library implements the 27 October 2026 design.
+Portable tests use simulated backends. An opt-in Linux test uses libflatpak. The daemon does not depend on this library. API 2
 remains read-only.
 
 The separate [Arch upgrade VM experiment](../validation/arch/README.md#authorized-upgrade-guest)
@@ -49,6 +49,7 @@ adapter must demonstrate that property before registration.
 | `status(id)` | Return the durable plan, review revision, event number and phase after reconnecting. No percentage is invented. |
 | `approve(id, revision)` | Record product consent to exactly the displayed revision. It grants no OS authority. |
 | `execute(id, revision)` | Require approval, persist validation, then start a coordinator-owned worker. Repeated execution returns that transaction's status. |
+| `reconcile(id)` | Ask the backend to compare the entire installation with the durable plan. Only a conclusive read can end quarantine. |
 | `cancel(id, revision)` | Cancel while awaiting review, approved or validating. Once execution may have started, refuse cancellation. |
 
 IDs derive from persisted history. Retry keys are bounded identifiers, never
@@ -71,6 +72,7 @@ stateDiagram-v2
     Executing --> Succeeded: resulting state verified
     Executing --> Refused: backend guarantees no changes
     Executing --> OutcomeUnknown: interruption / possible partial change
+    OutcomeUnknown --> Reconciled: verified complete before or after state
 ```
 
 ## Execution and concurrency
@@ -114,14 +116,56 @@ Capacity exhaustion refuses work. Retention and compaction are not implemented.
 After restart, pending reviews, approvals and validation require another review
 revision. `Executing` becomes `OutcomeUnknown`. Verified terminal outcomes stay
 terminal and cannot execute again. An unknown outcome blocks new prepare and
-execution work, including a new key. There is no reset or approval flag to clear
-this quarantine. Verified reconciliation is required before production mutations;
-deleting the journal is not reconciliation.
+execution work, including a new key. Only a backend implementing read-only
+verification can release this quarantine. It must verify either the entire
+previous state
+(`Unchanged`) or the entire approved result (`Applied`). A reconciled record
+is terminal. The original transaction cannot execute again. A new request
+needs its own review. A partial result, unsupported backend, timeout or
+failed journal write leaves further execution blocked. The evidence describes
+what is installed at verification time. It does not identify the writer.
 
 This is local state, not a tamper-proof audit trail against its owner or root.
 Durability depends on the filesystem/hardware honoring sync operations. Tests
 cover runtime shutdown and injected write failures, not physical power loss or
 package database recovery.
+
+## Signed per-user Flatpak guest
+
+The [guest test](../validation/arch/README.md#per-user-flatpak-transaction-guest)
+connects the Rust coordinator and disk journal to a test-only adapter.
+The fixture prepares a signed repository in a separate step. A loopback
+server binds only inside the isolated guest. It serves the repository,
+records payload counts, and can deliberately withhold a payload after review.
+The worker never accepts a caller-supplied URL or repository path.
+The adapter accepts one existing remote, one exact app ref and one runtime.
+It rejects system installations, remote changes, authenticators, unsupported
+metadata, additional refs and unknown permissions. The guest generates an
+ephemeral test key. Its private key never belongs in a report or release.
+
+The adapter uses the libflatpak [transaction API](https://api.pygobject.gnome.org/Flatpak-1.0/class-Transaction.html).
+During planning it records the operations at `ready` and declines execution.
+For an approved transaction it compares the resolved operations in that
+same callback before allowing libflatpak to proceed. It checks the installation
+again afterwards. A changed plan needs another review. The journal stores
+references, commits, sizes and canonical permission declarations. Its basis
+binds the previous inventory, the repository configuration and the signing
+keyring. It excludes raw key material and local file paths.
+
+A nonblocking file lock serializes this adapter and the fixture publisher.
+External Flatpak writers do not honor that lock. The guest has a private
+account with no competing application manager. This experiment cannot yet
+guarantee isolation from arbitrary concurrent changes to an ordinary user's
+installation. Resolution may populate internal Flatpak caches. The test
+checks deployed refs and trust configuration, not byte-for-byte cache equality.
+
+The test updates the signed repository between review and execution. The
+replacement requests network access. The old revision fails, the new revision
+requires approval and a missing payload produces an uncertain outcome. The
+coordinator verifies that the installation still matches its original state
+before admitting a new request. The removal test deliberately fails its last
+journal write. On restart, verification checks the app is absent and that the
+runtime and trust settings are unchanged. Neither case retries automatically.
 
 ## Validation and next gate
 
@@ -132,7 +176,6 @@ reconnects, capacity and journal failure before/after execution. Linux adds real
 file locks, modes/links, torn records and recovery from runtime shutdown with an
 executing record persisted on disk.
 
-Next: a native per-user Flatpak adapter in a disposable VM, including complete
-dependency/permission resolution, atomic plan comparison, backend ownership and
-verified reconciliation. Only then connect writable operations to an
-authenticated daemon/client protocol. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+Before connecting writable operations to authenticated daemon and client
+APIs, extend coverage to non-fixture metadata, external writers, interrupted
+downloads and recovery from a partially installed dependency set. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).

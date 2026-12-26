@@ -16,21 +16,29 @@ The detailed sequence, rationale and completion gates are in
   replacements without applying the plan.
 - Protocol 2 rejects protocol 1. Update the client and daemon together, then
   explicitly restart the daemon. All daemon operations remain read-only.
-- Windows/Linux minimum/stable Rust and native Arch GitHub workflow authored;
-  hosted execution is pending a user-authorized push. See TESTING for local runs.
+- The [GitHub workflow](https://github.com/SushiCentral/WaffleOS/actions/runs/52004159957)
+  passed all five jobs at `0aaf7e7`, covering Windows and Ubuntu on Rust 1.94.1
+  and stable, plus native Arch and a signed Flatpak cache.
 - Signed synthetic user-scope HTTP catalog/cache passed through the real adapter
   and client/daemon with the fixture server stopped. Custom XDG cache location
   survives backend environment filtering. The separate 30 November run covered
   system catalogs and a warmed Flathub cache.
 - Internal transaction review/state coordinator and durable Linux journal,
-  tested with simulated backends. Consent binds an exact plan revision; changed
-  plans need review and uncertain outcomes quarantine new execution. The daemon
+  with portable mocks and an isolated real Flatpak fixture. Consent binds an
+  exact plan revision. Changed plans need review and uncertain outcomes
+  block further execution. The daemon
   has no writable operation. See [TRANSACTIONS.md](TRANSACTIONS.md).
 - The [0.1.1 to 0.2.0 package upgrade](validation/system-vm-upgrade-2026-12-26.json)
   passed in an isolated Arch guest. The old service stayed active until
   restart. Both clients refused incompatible API versions.
 
 ## Disposable VM experiments
+
+- The [signed Flatpak lifecycle](../validation/arch/README.md#per-user-flatpak-transaction-guest)
+  uses an ordinary test account and a private installation. The test covers a
+  runtime dependency, stale consent, a changed sandbox permission, removal
+  and a lost journal acknowledgement. The guest is independent of the production
+  API 2 daemon.
 
 - A VM-only authorized-upgrade prototype passed an offline Arch QEMU test.
   It verifies scoped sudo, stale approvals and changed digests, external
@@ -98,9 +106,10 @@ test binaries. The normal Arch package runs the read-only daemon.
 3. Integrate delegated cgroup ownership with the packaged service and define
    transaction ownership, interruption handling and recovery before enabling
    production mutations.
-4. Implement a per-user Flatpak transaction adapter with atomic plan comparison,
-   verified results and reconciliation in a disposable VM. Only then expose
-   authenticated writable operations.
+4. Extend per-user Flatpak review and reconciliation beyond the fixed test
+   repository. Verify coordination with external writers, behavior under partial
+   deployment and coverage of permission overrides before exposing writable
+   operations to production clients.
 5. Design and test a narrow privileged helper, OS authorization and consent binding,
    system-wide transaction coordination and verified install/remove semantics.
 

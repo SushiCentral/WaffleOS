@@ -126,6 +126,16 @@ report when inspection is needed. A matching digest alone cannot establish
 publisher trust. These tests do not establish safe recovery of a real system.
 Neither the write-capable helper nor the experimental CLI ships in the package.
 
+The [Flatpak guest](../validation/arch/README.md#per-user-flatpak-transaction-guest)
+uses one ordinary account, a signed local repository and a private installation.
+Its worker validates a fixed intent, checks trust configuration, refuses
+unrecognized permissions and compares every resolved operation before continuing.
+The setup step alone creates the remote. A fixture marker is an accident guard,
+not a security boundary against the same user. Other package managers can
+ignore the test lock. Modifying an existing user's installation remains outside
+this test's scope. No test worker, signing key or writable endpoint ships in
+the package.
+
 ## Before allowing daemon mutations
 
 The internal `waffle-transactions` library tests consent bound to a complete plan
@@ -133,8 +143,9 @@ revision, revalidation, duplicate requests, coordinator-owned workers, durable
 execution phases and conservative unknown outcomes. It has no daemon registration
 or production backend. Approval grants no OS authority. Its Linux journal is
 private local state, not an audit trail against the owning UID/root. Uncertainty
-quarantines further work; native verified reconciliation and backend ownership
-remain prerequisites. See [TRANSACTIONS.md](TRANSACTIONS.md).
+quarantines further work. A verified read can release quarantine in the test
+fixture. Production recovery needs broader permission coverage and coordination
+with other writers. See [TRANSACTIONS.md](TRANSACTIONS.md).
 
 Keep a narrow root-owned helper separate from the per-user reader. Select and
 test Linux OS authorization (for example polkit) for each typed action; bind

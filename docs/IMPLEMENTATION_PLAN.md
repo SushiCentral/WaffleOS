@@ -59,7 +59,7 @@ disconnects and interrupted execution without adding a privileged shell API.
 review/consent/status/cancel/execute methods, coordinator-owned workers, bounded
 persistent phases and conservative restart handling. Portable and Linux journal
 tests exercise this gate with simulated backends. Scope is initially per-user
-Flatpak. No native transaction backend or daemon write operation exists. See
+Flatpak. The native adapter is test-only. The daemon remains read-only. See
 [TRANSACTIONS.md](TRANSACTIONS.md) for the exact contract and remaining native
 revalidation, ownership and reconciliation gates before enabling writes.
 
@@ -74,6 +74,13 @@ authorization facilities when adding system-scope operations.
 
 **Done when:** Waffle's API changes and verifies the test application's state and
 reports failures accurately. This differs from merely installing Waffle itself.
+
+**Current result** — The isolated [Flatpak test](TRANSACTIONS.md#signed-per-user-flatpak-guest)
+passes typed requests through the coordinator into libflatpak. It checks a
+signed app and runtime, review of a changed permission, HTTP download failure,
+recovery, an app-only removal and journal restart. The adapter is limited to
+the fixture account. External writers and real-world permission combinations
+remain open. Production client and daemon writes stay disabled.
 
 ## 5. Narrow privileged package boundary
 
@@ -191,7 +198,7 @@ gaining more authority than the user-facing applications.
 ## Current implementation batch
 
 - [x] Reconcile current documentation and preserve dated evidence.
-- [x] Add portable and native Arch checks (workflow authored; hosted run pending push).
+- [x] Run portable and native Arch checks on [GitHub Actions](https://github.com/SushiCentral/WaffleOS/actions/runs/52004159957).
 - [x] Add paged installed-package listing through API, engine, daemon and CLI.
 - [x] Make Flatpak user/system scope explicit in configuration and results.
 - [x] Verify real Flatpak cache behavior using a signed user-scope HTTP fixture
@@ -208,7 +215,7 @@ the step 3 contract, simulated-backend tests and a failed package-upgrade
 attempt. That attempt stopped before boot at Arch package signature checks.
 The [December guest](validation/system-vm-upgrade-2026-12-26.json) completed
 the installed API upgrade. [Testing](TESTING.md) tracks the combined checks.
-GitHub-hosted execution remains pending. Step 4 is the next feature stage.
+All five GitHub jobs passed on `0aaf7e7`. Step 4 is in progress.
 
 No dates are promised for later stages: completion gates determine readiness.
 Snap, AUR integration, ARM64 releases, custom kernels/compositors and cloud

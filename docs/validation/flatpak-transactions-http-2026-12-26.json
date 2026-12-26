@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "phases": [
+      "signed-install",
+      "failed-download",
+      "reapproved-update",
+      "verified-removal",
+      "reconciled-journal"
+    ],
+    "scope": "user",
+    "signature_verification": "enabled",
+    "operation_counts": [
+      2,
+      1,
+      1
+    ],
+    "reported_transferred_bytes": [
+      396771,
+      394246,
+      0
+    ],
+    "served_payload_bytes": [
+      393748,
+      393602,
+      0
+    ]
+  },
+  "flatpak": "Flatpak 1.18.4",
+  "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+  "source_commit": "17d4ae7f3e8bbf67d800b6cbc41521cd7ecb0888",
+  "kernel": "7.2.11-arch1-1",
+  "transport": "Private guest loopback HTTP",
+  "limitations": [
+    "Signed synthetic test app and runtime only.",
+    "Dedicated ordinary user, isolated installation, no public repository or external writers.",
+    "Completion loss injected in the Rust journal. No physical power-loss test."
+  ]
+}
