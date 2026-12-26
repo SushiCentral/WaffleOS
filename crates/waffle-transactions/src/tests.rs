@@ -942,3 +942,38 @@ fn replay_rejects_skipped_ids_and_parallel_workers() -> Result<()> {
     ));
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn swapped_journal_blocks_approval_without_writing_either_file() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    if nix::unistd::geteuid().is_root() {
+        return Ok(());
+    }
+    let directory = tempfile::tempdir().map_err(|_| Error::Storage)?;
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+        .map_err(|_| Error::Storage)?;
+    let path = directory.path().join("transactions.jsonl");
+    let saved = directory.path().join("saved");
+    let backend = Mock::new();
+    let journal = journal::FileJournal::open(directory.path())?;
+    let service = Coordinator::open(backend.clone(), Box::new(journal))?;
+    let review = service.prepare("approval", intent()).await?;
+    let original = fs::read(&path).map_err(|_| Error::Storage)?;
+    fs::rename(&path, &saved).map_err(|_| Error::Storage)?;
+    fs::write(&path, b"").map_err(|_| Error::Storage)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|_| Error::Storage)?;
+    assert_eq!(
+        service.approve(review.id, review.revision),
+        Err(Error::Storage)
+    );
+    assert_eq!(service.status(review.id), Err(Error::Storage));
+    assert_eq!(
+        service.execute(review.id, review.revision),
+        Err(Error::Storage)
+    );
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(&saved).map_err(|_| Error::Storage)?, original);
+    assert!(fs::read(&path).map_err(|_| Error::Storage)?.is_empty());
+    Ok(())
+}

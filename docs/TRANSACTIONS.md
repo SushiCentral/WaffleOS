@@ -128,12 +128,20 @@ has its own version and never shares the product socket.
 ## Journal and restart
 
 Linux `FileJournal` requires an existing 0700 directory owned by the ordinary
-user. Its ancestors must be trusted by the caller. It opens only
-`transactions.jsonl`, rejects links, unsafe ownership/modes and non-regular files,
-and holds an exclusive OS file lock. Records are 0600. New directory entries and
-appended transitions are synced before success. In particular, `Executing` must
-persist before the backend is called. A failed/uncertain write poisons the
-coordinator: it cannot continue with potentially stale in-memory status.
+user. Supply its canonical absolute path with trusted ancestors. The journal
+opens only `transactions.jsonl` relative to the verified directory descriptor,
+refuses links and non-regular files, and holds an exclusive OS file lock.
+The file must be 0600. Waffle checks directory and file identity, owner, modes,
+link count and length at read and write boundaries. It also checks for unexpected
+file change timestamps between writes. A failed check blocks further use of
+that handle. These checks can detect accidental changes while the journal is
+open. They cannot detect every edit made by another process or a replacement
+while Waffle is stopped.
+
+Waffle syncs the file and its directory at open, including when it reopens
+existing history. It syncs each append before reporting success. In particular,
+`Executing` must persist before the backend is called. A failed or uncertain
+write blocks the coordinator from returning potentially stale status.
 
 Replay checks complete newline-terminated records and legal transitions.
 Nullable commit and size fields must be present. Unknown state fields,
