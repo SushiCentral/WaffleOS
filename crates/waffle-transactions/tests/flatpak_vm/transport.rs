@@ -22,7 +22,9 @@ use waffle_system_api::{
     MAX_REQUEST_BYTES,
     framing::{read_frame, write_frame},
 };
-use waffle_transactions::{Coordinator, Intent, Progress, Record, State, TransactionId};
+use waffle_transactions::{
+    Coordinator, Intent, Observation, Progress, Record, State, TransactionId,
+};
 
 const MAX_REPLY: usize = 128 * 1024;
 const DEADLINE: Duration = Duration::from_secs(40);
@@ -186,6 +188,23 @@ impl Client {
         self.call(Command::Approve { id, revision }).await
     }
 
+    pub async fn inspect(&self, id: TransactionId) -> Result<(Record, Vec<Observation>), Failure> {
+        let reply = self
+            .exchange(Command::Inspect { id })
+            .await
+            .map_err(|_| Failure::Transport)?;
+        let record = *reply.result?;
+        let observations = reply.observations.ok_or(Failure::Transport)?;
+        if record.id != id
+            || !matches!(record.state, State::OutcomeUnknown { .. })
+            || reply.progress.is_some()
+            || !record.plan.covers(&observations)
+        {
+            return Err(Failure::Transport);
+        }
+        Ok((record, observations))
+    }
+
     pub async fn reconcile(&self, id: TransactionId) -> Result<Record, Failure> {
         self.call(Command::Reconcile { id }).await
     }
@@ -229,12 +248,16 @@ impl Client {
 
     async fn exchange(&self, command: Command) -> io::Result<Reply> {
         tokio::time::timeout(DEADLINE, async {
+            let inspection = matches!(command, Command::Inspect { .. });
             let (socket, sequence) = self.send(command).await?;
             let bytes = read_frame(&mut BufReader::new(socket), MAX_REPLY)
                 .await
                 .map_err(io::Error::other)?;
             let reply: Reply = serde_json::from_slice(&bytes)?;
-            if reply.version != VERSION || reply.sequence != Some(sequence) {
+            if reply.version != VERSION
+                || reply.sequence != Some(sequence)
+                || reply.observations.is_some() != (inspection && reply.result.is_ok())
+            {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             Ok(reply)

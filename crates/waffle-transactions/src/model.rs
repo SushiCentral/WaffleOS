@@ -200,6 +200,31 @@ pub enum Effect {
     Unchanged,
 }
 
+/// A read-only comparison against one approved change. Only exact prior or
+/// desired states can be described. Unexpected commits or permissions make
+/// the entire observation unavailable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Observation {
+    /// The exact approved app or runtime ref.
+    pub reference: String,
+    /// Which endpoint of this change the installed ref matches.
+    pub effect: Effect,
+}
+
+impl Plan {
+    /// Check for a complete observation in canonical review order. No missing,
+    /// duplicate, reordered or additional refs are accepted.
+    pub fn covers(&self, observations: &[Observation]) -> bool {
+        !self.changes.is_empty()
+            && self
+                .changes
+                .iter()
+                .map(|change| &change.reference)
+                .eq(observations.iter().map(|item| &item.reference))
+    }
+}
+
 /// Durable phases double as bounded, reconnectable progress. No fake percentages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

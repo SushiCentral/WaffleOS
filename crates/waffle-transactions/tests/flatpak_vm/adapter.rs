@@ -7,7 +7,7 @@ use tokio::{
     process::Command,
 };
 use waffle_core::{ErrorCode, WaffleError};
-use waffle_transactions::{ApplyOutcome, Backend, Effect, Intent, Plan, Reporter, Task};
+use waffle_transactions::{ApplyOutcome, Backend, Intent, Observation, Plan, Reporter, Task};
 
 const WORKER: &str = "/opt/waffle-tests/flatpak_vm.py";
 const FIXTURE: &str = "/opt/waffle-tests/flatpak_vm_fixture.py";
@@ -30,8 +30,9 @@ enum Response {
     // Empty struct variants enforce deny_unknown_fields for tagged messages.
     Refused {},
     TransferFailed {},
-    Applied {},
-    Unchanged {},
+    Observed {
+        items: Vec<Observation>,
+    },
     Unknown {},
 }
 
@@ -159,14 +160,13 @@ impl Backend for UserFlatpak {
         Self::execute(approved, Some(reporter))
     }
 
-    fn verify<'a>(&'a self, approved: &'a Plan) -> Task<'a, Option<Effect>> {
+    fn verify<'a>(&'a self, approved: &'a Plan) -> Task<'a, Option<Vec<Observation>>> {
         Box::pin(async move {
             if approved.clone().normalize(&approved.intent).as_ref() != Ok(approved) {
                 return None;
             }
             match worker("verify", approved).await {
-                Ok(Response::Applied {}) => Some(Effect::Applied),
-                Ok(Response::Unchanged {}) => Some(Effect::Unchanged),
+                Ok(Response::Observed { items }) if approved.covers(&items) => Some(items),
                 _ => None,
             }
         })
@@ -218,7 +218,8 @@ async fn reject_truncated_extra_or_unsolicited_worker_messages() {
         b"{\"result\":\"refused\"}",
         b"{\"result\":\"refused\"}\nextra",
         b"progress {\"reference\":\"unknown\",\"bytes\":9}\n{\"result\":\"refused\"}\n",
-        b"{\"result\":\"applied\",\"junk\":0}\n",
+        b"{\"result\":\"refused\",\"junk\":0}\n",
+        b"{\"result\":\"observed\",\"items\":[{\"reference\":\"runtime\",\"effect\":\"mixed\"}]}\n",
     ] {
         assert!(
             read_result::<Response>(input, None).await.is_err(),

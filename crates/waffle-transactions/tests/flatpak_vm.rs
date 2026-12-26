@@ -18,7 +18,7 @@ use nix::unistd::geteuid;
 use std::{path::Path, sync::Arc, time::Duration};
 use waffle_system_api::packages::{InstallationScope, PackageSource};
 use waffle_transactions::{
-    Action, ApplyOutcome, Backend, Coordinator, Effect, Error, Intent, Record, State,
+    Action, ApplyOutcome, Backend, Coordinator, Effect, Error, Intent, Observation, Record, State,
     TransactionId,
     journal::{FileJournal, Journal},
 };
@@ -157,9 +157,15 @@ async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
     assert!(
         matches!(UserFlatpak.apply(&altered).await, ApplyOutcome::Changed(ref p) if *p == install.plan)
     );
+    let observed = UserFlatpak
+        .verify(&install.plan)
+        .await
+        .ok_or(Failure::Planning)?;
+    assert!(install.plan.covers(&observed));
+    assert!(observed.iter().all(|item| item.effect == Effect::Unchanged));
     assert_eq!(
-        UserFlatpak.verify(&install.plan).await,
-        Some(Effect::Unchanged)
+        service.inspect(install.id).await,
+        Err(Failure::InvalidState)
     );
     assert!(read("inventory").await?.is_empty());
     service.approve(install.id, 1).await?;
@@ -220,6 +226,15 @@ async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
         Err(Failure::ReconciliationRequired)
     );
     assert_eq!(read("unblock").await?, before);
+    let (blocked, observations) = service.inspect(changed.id).await?;
+    assert_eq!(blocked, failed);
+    assert_eq!(
+        observations,
+        [Observation {
+            reference: APP.into(),
+            effect: Effect::Unchanged
+        }]
+    );
     let verified = service.reconcile(changed.id).await?;
     assert_eq!(
         verified.state,
@@ -337,6 +352,21 @@ async fn partial_install() -> Result<(), Failure> {
     let partial = execute(client, &changed).await?;
     assert!(matches!(partial.state, State::OutcomeUnknown { .. }));
     assert_eq!(read("unblock").await?, before);
+    let snapshot = client.inspect(partial.id).await?;
+    assert_eq!(snapshot.0, partial);
+    assert_eq!(
+        snapshot.1,
+        [
+            Observation {
+                reference: APP.into(),
+                effect: Effect::Unchanged
+            },
+            Observation {
+                reference: RUNTIME.into(),
+                effect: Effect::Applied
+            },
+        ]
+    );
     assert_eq!(
         client.reconcile(partial.id).await,
         Err(Failure::ReconciliationRequired)
@@ -346,6 +376,8 @@ async fn partial_install() -> Result<(), Failure> {
     let server = listen(journal()?)?;
     let client = &server.client;
     assert_eq!(client.status(partial.id).await?, partial);
+    assert_eq!(client.inspect(partial.id).await?, snapshot);
+    println!("phase: partial-inventory-verified");
     assert_eq!(
         client.reconcile(partial.id).await,
         Err(Failure::ReconciliationRequired)

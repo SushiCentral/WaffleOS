@@ -86,16 +86,33 @@ impl Backend for Mock {
         self.apply(approved)
     }
 
-    fn verify<'a>(&'a self, approved: &'a Plan) -> Task<'a, Option<Effect>> {
+    fn verify<'a>(&'a self, approved: &'a Plan) -> Task<'a, Option<Vec<Observation>>> {
         Box::pin(async move {
             assert_eq!(approved, &plan());
             self.verifications.fetch_add(1, Ordering::SeqCst);
+            let mut observed: Vec<_> = approved
+                .changes
+                .iter()
+                .map(|change| Observation {
+                    reference: change.reference.clone(),
+                    effect: Effect::Applied,
+                })
+                .collect();
             match self.mode.load(Ordering::SeqCst) {
-                6 => Some(Effect::Applied),
-                7 => Some(Effect::Unchanged),
-                8 => std::future::pending().await,
-                _ => None,
+                6 => {}
+                7 => observed
+                    .iter_mut()
+                    .for_each(|item| item.effect = Effect::Unchanged),
+                8 => return std::future::pending().await,
+                10 => observed[0].effect = Effect::Unchanged,
+                11 => observed.truncate(1),
+                12 => observed.reverse(),
+                13 => observed[0] = observed[1].clone(),
+                14 => observed[0].reference = "unapproved".into(),
+                15 => observed.push(observed[1].clone()),
+                _ => return None,
             }
+            Some(observed)
         })
     }
     fn apply<'a>(&'a self, _: &'a Plan) -> Task<'a, ApplyOutcome> {
@@ -975,5 +992,72 @@ async fn swapped_journal_blocks_approval_without_writing_either_file() -> Result
     assert_eq!(backend.applies.load(Ordering::SeqCst), 0);
     assert_eq!(fs::read(&saved).map_err(|_| Error::Storage)?, original);
     assert!(fs::read(&path).map_err(|_| Error::Storage)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn inspection_is_read_only_and_reconciliation_requires_fresh_complete_evidence() -> Result<()>
+{
+    let journal = MemoryJournal::default();
+    let backend = Mock::new();
+    backend.mode.store(2, Ordering::SeqCst);
+    let coordinator = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+    let start = approved(&coordinator).await?;
+    assert_eq!(
+        coordinator.inspect(start.id).await,
+        Err(Error::InvalidState)
+    );
+    coordinator.execute(start.id, 1)?;
+    let unknown = settled(&coordinator, start.id).await?;
+    let rows = || {
+        journal
+            .rows
+            .lock()
+            .map(|v| v.len())
+            .map_err(|_| Error::Storage)
+    };
+    let count = rows()?;
+    backend.mode.store(10, Ordering::SeqCst);
+    let (record, observed) = coordinator.inspect(start.id).await?;
+    assert_eq!(record, unknown);
+    assert!(record.plan.covers(&observed));
+    assert_eq!(observed[0].effect, Effect::Unchanged);
+    assert_eq!(observed[1].effect, Effect::Applied);
+    assert_eq!(
+        coordinator.reconcile(start.id).await,
+        Err(Error::ReconciliationRequired)
+    );
+    for invalid in 11..=15 {
+        backend.mode.store(invalid, Ordering::SeqCst);
+        assert_eq!(
+            coordinator.inspect(start.id).await,
+            Err(Error::ReconciliationRequired)
+        );
+        assert_eq!(
+            coordinator.reconcile(start.id).await,
+            Err(Error::ReconciliationRequired)
+        );
+    }
+    backend.mode.store(6, Ordering::SeqCst);
+    assert!(
+        coordinator
+            .inspect(start.id)
+            .await?
+            .1
+            .iter()
+            .all(|item| item.effect == Effect::Applied)
+    );
+    backend.mode.store(10, Ordering::SeqCst);
+    assert_eq!(
+        coordinator.reconcile(start.id).await,
+        Err(Error::ReconciliationRequired)
+    );
+    assert_eq!(coordinator.status(start.id)?, unknown);
+    assert_eq!(
+        coordinator.prepare("blocked", intent()).await,
+        Err(Error::ReconciliationRequired)
+    );
+    assert_eq!(rows()?, count);
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
     Ok(())
 }

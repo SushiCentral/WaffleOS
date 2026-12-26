@@ -282,9 +282,25 @@ class RecoveryTests(unittest.TestCase):
         self.plan["changes"].append({
             "reference": worker.RUNTIME, "from_commit": None, "to_commit": self.runtime[0],
             "permissions_before": [], "permissions_after": []})
+        self.assertEqual(worker.inspect_changes(self.plan, self.trust, self.before), [
+            {"reference": worker.APP, "effect": "unchanged"},
+            {"reference": worker.RUNTIME, "effect": "applied"},
+        ])
+        self.assertIsNone(worker.inspect_changes(self.plan, "different", self.before))
+        self.assertIsNone(worker.inspect_changes(self.plan, self.trust, {**self.before, "extra": self.app}))
+        self.assertIsNone(worker.inspect_changes(self.plan, self.trust, {worker.RUNTIME: ["d" * 64, []]}))
+        self.assertIsNone(worker.inspect_changes(self.plan, self.trust, {worker.RUNTIME: None}))
         self.assertIsNone(worker.compare(self.plan, self.trust, self.before))
         self.assertEqual(worker.compare(self.plan, self.trust, {}), "unchanged")
         self.assertEqual(worker.compare(self.plan, self.trust, self.after), "applied")
+
+    def test_unexpected_permissions_duplicate_or_empty_review_hide_inspection(self):
+        for current in ({**self.after, worker.APP: [self.app[0], ["Context.shared=network"]]},
+                        {**self.after, worker.RUNTIME: ["d" * 64, []]}):
+            self.assertIsNone(worker.inspect_changes(self.plan, self.trust, current))
+        for changes in ([], self.plan["changes"] * 2):
+            self.assertIsNone(worker.inspect_changes({**self.plan, "changes": changes},
+                                                      self.trust, self.after))
 
 
 if __name__ == "__main__":

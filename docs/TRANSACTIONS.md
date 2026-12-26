@@ -50,6 +50,7 @@ adapter must demonstrate that property before registration.
 | `progress(id)` | Return the latest native sample while executing the approved revision. Return no sample before execution, after completion or on restart. |
 | `approve(id, revision)` | Record product consent to exactly the displayed revision. It grants no OS authority. |
 | `execute(id, revision)` | Require approval, persist validation, then start a coordinator-owned worker. Repeated execution returns that transaction's status. |
+| `inspect(id)` | Compare each approved ref against the installation and return a read-only report. The transaction remains blocked. |
 | `reconcile(id)` | Ask the backend to compare the entire installation with the durable plan. Only a conclusive read can end quarantine. |
 | `cancel(id, revision)` | Cancel while awaiting review, approved or validating. Once execution may have started, refuse cancellation. |
 
@@ -213,6 +214,20 @@ and verifies that only the runtime is present. That matches neither the empty
 initial state nor the approved two-ref result. Reconciliation refuses to clear
 the block, including after restarting the service and after restoring downloads.
 A retry with the original key returns the uncertain record. A new key fails.
+
+The client can inspect this blocked record before and after restart. An
+observation names one approved ref and marks it `applied` if the installed
+commit and permissions match the reviewed result, or `unchanged` if they
+match the old state. A removal matches its reviewed result when the ref is
+absent. In this example the client receives `unchanged` for the absent app
+and `applied` for the runtime. It can present those results without offering
+a retry.
+
+Inspection returns no report on a changed trust configuration, an unrelated
+inventory change or an unexpected ref, commit or permission. The coordinator
+also rejects incomplete, duplicate and out-of-order observations. It never
+stores the snapshot as proof of recovery. Reconciliation performs a fresh
+read and can end quarantine only if every ref matches the same endpoint.
 
 ## Validation and next gate
 

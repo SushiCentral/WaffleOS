@@ -68,6 +68,7 @@ async fn malformed_wrong_version_and_forged_fields_fail_closed() -> waffle_trans
         r#"{"version":1,"sequence":9,"command":{"operation":"apply","plan":{}}}"#,
         r#"{"version":1,"sequence":9,"command":{"operation":"execute","id":9,"revision":1,"approved":true}}"#,
         r#"{"version":1,"sequence":9,"command":{"operation":"reconcile","id":1,"effect":"applied"}}"#,
+        r#"{"version":1,"sequence":9,"command":{"operation":"inspect","id":1,"observations":[]}}"#,
         r#"{"version":1,"sequence":9,"command":{"operation":"status","id":1,"id":2}}"#,
         r#"{"version":1,"sequence":9,"command":{"operation":"status","id":-2}}"#,
     ] {

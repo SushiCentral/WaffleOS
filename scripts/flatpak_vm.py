@@ -155,28 +155,37 @@ def permission_lines(metadata, reference: str) -> list[str]:
     return sorted(permissions)
 
 
-def compare(plan: dict, trust: str, installed: dict) -> str | None:
-    """Match the *entire* before or after inventory, including untouched refs."""
+def inspect_changes(plan: dict, trust: str, installed: dict) -> list[dict] | None:
+    """Return only approved refs whose exact prior or desired state is present."""
     before = dict(installed)
-    matches_old = matches_new = True
+    observations = []
+    seen = set()
     for change in plan["changes"]:
         ref = change["reference"]
         old = change["from_commit"]
         new = change["to_commit"]
         previous = None if old is None else [old, change["permissions_before"]]
         desired = None if new is None else [new, change["permissions_after"]]
-        matches_old &= installed.get(ref) == previous
-        matches_new &= installed.get(ref) == desired
+        current = installed.get(ref)
+        if (ref in seen or previous == desired or current not in (previous, desired)
+                or (current is None and ref in installed)):
+            return None
+        seen.add(ref)
+        observations.append({"reference": ref, "effect": "applied" if current == desired else "unchanged"})
         if previous is None:
             before.pop(ref, None)
         else:
             before[ref] = previous
-    if sha([trust, before]) != plan["basis"]:
+    if not observations or sha([trust, before]) != plan["basis"]:
         return None
-    if matches_new and not matches_old:
-        return "applied"
-    if matches_old and not matches_new:
-        return "unchanged"
+    return observations
+
+
+def compare(plan: dict, trust: str, installed: dict) -> str | None:
+    """Require a uniform result across the whole deployment for success."""
+    items = inspect_changes(plan, trust, installed)
+    if items and all(item["effect"] == items[0]["effect"] for item in items):
+        return items[0]["effect"]
     return None
 
 
@@ -273,7 +282,8 @@ class Adapter:
         validate(intent)
         installation, trust, installed = self.snapshot()
         if mode == "verify":
-            return {"result": compare(payload, trust, installed) or "unknown"}
+            items = inspect_changes(payload, trust, installed)
+            return {"result": "observed", "items": items} if items else {"result": "unknown"}
         tx = self.f.Transaction.new_for_installation(installation)
         tx.set_no_interaction(True)
         tx.set_disable_related(True)

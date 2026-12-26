@@ -3,7 +3,9 @@
 //! The released API 2 daemon neither listens here nor recognizes these messages.
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use waffle_transactions::{Coordinator, Error, Intent, Progress, Record, State, TransactionId};
+use waffle_transactions::{
+    Coordinator, Error, Intent, Observation, Progress, Record, State, TransactionId,
+};
 
 pub(super) const VERSION: u16 = 1;
 
@@ -23,6 +25,7 @@ pub(super) enum Command {
     Execute { id: TransactionId, revision: u64 },
     Cancel { id: TransactionId, revision: u64 },
     Status { id: TransactionId },
+    Inspect { id: TransactionId },
     Reconcile { id: TransactionId },
 }
 
@@ -71,6 +74,7 @@ pub(super) struct Reply {
     pub sequence: Option<u64>,
     pub result: Result<Box<Record>, Failure>,
     pub progress: Option<Progress>,
+    pub observations: Option<Vec<Observation>>,
 }
 
 pub(super) fn authorized(owner: u32, peer: Option<u32>) -> bool {
@@ -88,6 +92,7 @@ pub(super) async fn dispatch(
         sequence: None,
         result: Err(Failure::Unauthorized),
         progress: None,
+        observations: None,
     };
     if !authorized(owner, peer) {
         return reply;
@@ -107,6 +112,10 @@ pub(super) async fn dispatch(
         Command::Execute { id, revision } => service.execute(id, revision),
         Command::Status { id } => service.status(id),
         Command::Cancel { id, revision } => service.cancel(id, revision),
+        Command::Inspect { id } => service.inspect(id).await.map(|(record, items)| {
+            reply.observations = Some(items);
+            record
+        }),
         Command::Reconcile { id } => service.reconcile(id).await,
     };
     if let Ok(record) = &result

@@ -21,7 +21,7 @@ import validate_system as vm
 TEST = "signed_flatpak_lifecycle"
 PHASES = ("client-reconnected", "signed-install", "failed-download", "reapproved-update",
           "verified-removal", "reconciled-journal", "external-runtime-change",
-          "partial-install-quarantined")
+          "partial-inventory-verified", "partial-install-quarantined")
 TRANSFERS = ("install", "failed_update", "updated", "partial_install")
 
 
@@ -85,7 +85,7 @@ def parse_result(result: subprocess.CompletedProcess) -> dict:
         "served_payload_bytes": payloads,
         "refused_payloads": 2,
         "partial_install": {"runtime_present": True, "app_present": False,
-                            "blocked_after_restart": True},
+                            "blocked_after_restart": True, "inspection_after_restart": "matched"},
     }
 
 

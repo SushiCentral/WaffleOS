@@ -20,7 +20,7 @@ use waffle_core::{ErrorCode, WaffleError};
 use waffle_system_api::packages::valid_component;
 
 use journal::Journal;
-pub use model::{Action, Change, Effect, Intent, Plan, Record, State, TransactionId};
+pub use model::{Action, Change, Effect, Intent, Observation, Plan, Record, State, TransactionId};
 
 /// Stable internal errors. These do not change the version-two wire protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,9 +88,10 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Read-only recovery under backend coordination. Return evidence only
     /// after checking the complete approved plan, installation and trust
-    /// configuration with no writer still active. Partial state, missing
-    /// evidence and unsupported backends must keep the quarantine in place.
-    fn verify<'a>(&'a self, _approved: &'a Plan) -> Task<'a, Option<Effect>> {
+    /// configuration with no writer still active. Return one exact comparison
+    /// per approved ref in review order. A mixture is useful for inspection but
+    /// can never end quarantine. Return None if a comparison cannot be made.
+    fn verify<'a>(&'a self, _approved: &'a Plan) -> Task<'a, Option<Vec<Observation>>> {
         Box::pin(async { None })
     }
 }
@@ -242,6 +243,28 @@ impl Coordinator {
             .filter(|p| p.id == id && p.revision == record.revision))
     }
 
+    async fn observations(&self, plan: &Plan) -> Result<Vec<Observation>> {
+        tokio::time::timeout(self.planning_timeout, self.backend.verify(plan))
+            .await
+            .ok()
+            .flatten()
+            .filter(|items| plan.covers(items))
+            .ok_or(Error::ReconciliationRequired)
+    }
+
+    /// Inspect a blocked transaction without persisting a decision. A mixed
+    /// result identifies the refs that still require attention. This snapshot
+    /// is advisory and cannot authorize reconciliation or a subsequent write.
+    pub async fn inspect(&self, id: TransactionId) -> Result<(Record, Vec<Observation>)> {
+        let _permit = self.gate.try_acquire().map_err(|_| Error::Busy)?;
+        let record = self.status(id)?;
+        if !matches!(record.state, State::OutcomeUnknown { .. }) {
+            return Err(Error::InvalidState);
+        }
+        let items = self.observations(&record.plan).await?;
+        Ok((self.status(id)?, items))
+    }
+
     /// Recheck an uncertain transaction without ever reapplying it. The caller
     /// supplies an ID, never an outcome. A timeout, cancellation or incomplete
     /// comparison keeps subsequent mutations blocked. Success is durable.
@@ -253,11 +276,14 @@ impl Coordinator {
             State::OutcomeUnknown { .. } => {}
             _ => return Err(Error::InvalidState),
         }
-        let effect = tokio::time::timeout(self.planning_timeout, self.backend.verify(&record.plan))
-            .await
-            .ok()
-            .flatten()
-            .ok_or(Error::ReconciliationRequired)?;
+        let observations = self.observations(&record.plan).await?;
+        let effect = observations
+            .first()
+            .ok_or(Error::ReconciliationRequired)?
+            .effect;
+        if !observations.iter().all(|item| item.effect == effect) {
+            return Err(Error::ReconciliationRequired);
+        }
         record.state = State::Reconciled { effect };
         record.event = record.event.checked_add(1).ok_or(Error::Capacity)?;
         self.store()?.save(record)
