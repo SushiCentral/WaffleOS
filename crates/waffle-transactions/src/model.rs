@@ -53,6 +53,8 @@ impl Intent {
 }
 
 /// One exact application/runtime change, including dependencies.
+/// A nullable value must appear explicitly. Omitting it makes the review
+/// incomplete even where an explicit JSON null is permitted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
@@ -63,10 +65,13 @@ pub struct Change {
     /// Exact action, including dependency removals.
     pub action: Action,
     /// Full lowercase 256-bit commit of installed content, or none if absent.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub from_commit: Option<String>,
     /// Full lowercase 256-bit commit to install, or none on removal.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub to_commit: Option<String>,
     /// Exact download size when known; unknown remains visible as null.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub download_bytes: Option<u64>,
     /// Complete canonical sandbox permission declarations before this change.
     pub permissions_before: Vec<String>,
@@ -200,14 +205,19 @@ pub enum Effect {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     /// Plan must be shown and explicitly approved at this revision.
+    #[serde(deserialize_with = "empty_state")]
     AwaitingReview,
     /// Product consent only; never an OS authorization token.
+    #[serde(deserialize_with = "empty_state")]
     Approved,
     /// Background worker is re-resolving the approved plan; no changes started.
+    #[serde(deserialize_with = "empty_state")]
     Validating,
     /// Commit may have started. Cancellation/automatic retry is forbidden.
+    #[serde(deserialize_with = "empty_state")]
     Executing,
     /// Backend verified the resulting installed state.
+    #[serde(deserialize_with = "empty_state")]
     Succeeded,
     /// A later read verified the entire state after an uncertain outcome.
     /// This terminal record cannot execute again, even if nothing changed.
@@ -221,12 +231,22 @@ pub enum State {
         error: WaffleError,
     },
     /// Explicit cancellation before the execution boundary.
+    #[serde(deserialize_with = "empty_state")]
     Cancelled,
     /// Changes may have occurred. Reconciliation is required, never auto-retry.
     OutcomeUnknown {
         /// Safe explanation of uncertainty.
         error: WaffleError,
     },
+}
+
+// Internally tagged unit variants normally discard the remaining map.
+// Enforce an empty payload without changing the public variants or saved JSON.
+fn empty_state<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    Empty::deserialize(input).map(|_| ())
 }
 
 /// Latest durable status for one transaction. Poll by ID after reconnecting.
@@ -253,7 +273,7 @@ impl Record {
             || self.revision == 0
             || self.event == 0
             || !valid_component(&self.key)
-            || self.plan.clone().normalize(&self.plan.intent)? != self.plan
+            || self.plan.clone().normalize(&self.plan.intent).as_ref() != Ok(&self.plan)
         {
             return Err(Error::Storage);
         }

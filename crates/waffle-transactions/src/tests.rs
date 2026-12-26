@@ -816,3 +816,129 @@ async fn progress_is_visible_during_work_and_never_replayed_as_completion() -> R
     assert_eq!(restarted.progress(review.id)?, None);
     Ok(())
 }
+
+#[test]
+fn every_saved_state_rejects_unexpected_fields_without_changing_its_encoding() -> Result<()> {
+    for state in [
+        State::AwaitingReview,
+        State::Approved,
+        State::Validating,
+        State::Executing,
+        State::Succeeded,
+        State::Cancelled,
+        State::Reconciled {
+            effect: Effect::Applied,
+        },
+        refused("fixture refused"),
+        uncertain(),
+    ] {
+        let mut value = serde_json::to_value(&state).map_err(|_| Error::Storage)?;
+        assert_eq!(
+            serde_json::from_value::<State>(value.clone()).map_err(|_| Error::Storage)?,
+            state
+        );
+        if state == State::Approved {
+            assert_eq!(value, serde_json::json!({"type": "approved"}));
+        }
+        value["unexpected"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<State>(value).is_err(), "{state:?}");
+    }
+    for invalid in [
+        r#"{"type":"approved","effect":"applied"}"#,
+        r#"{"type":"executing","type":"succeeded"}"#,
+        r#"{"type":"reconciled"}"#,
+        r#"{"type":"refused","error":null}"#,
+    ] {
+        assert!(serde_json::from_str::<State>(invalid).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn absent_change_fields_are_distinct_from_explicit_unknown_values() -> Result<()> {
+    let mut reviewed = plan();
+    reviewed.changes[0].download_bytes = None;
+    let original = serde_json::to_value(&reviewed).map_err(|_| Error::Storage)?;
+    assert_eq!(
+        serde_json::from_value::<Plan>(original.clone()).map_err(|_| Error::Storage)?,
+        reviewed
+    );
+    for field in ["download_bytes", "to_commit", "from_commit"] {
+        let mut value = original.clone();
+        value["changes"][0]
+            .as_object_mut()
+            .ok_or(Error::Storage)?
+            .remove(field);
+        assert!(serde_json::from_value::<Plan>(value).is_err(), "{field}");
+    }
+    Ok(())
+}
+
+#[test]
+fn replay_rejects_skipped_ids_and_parallel_workers() -> Result<()> {
+    fn row(id: u64, event: u64, state: State) -> Record {
+        Record {
+            id: TransactionId(id),
+            key: format!("request-{id}"),
+            revision: 1,
+            event,
+            plan: plan(),
+            state,
+        }
+    }
+    let first = row(1, 1, State::AwaitingReview);
+    let second = row(2, 1, State::AwaitingReview);
+    let running = vec![
+        first.clone(),
+        second.clone(),
+        row(1, 2, State::Approved),
+        row(2, 2, State::Approved),
+        row(1, 3, State::Validating),
+        row(1, 4, State::Executing),
+    ];
+    let replay = |rows: Vec<Record>| {
+        Coordinator::open(
+            Mock::new(),
+            Box::new(MemoryJournal {
+                rows: Arc::new(Mutex::new(rows)),
+                ..MemoryJournal::default()
+            }),
+        )
+    };
+    let mut changed = row(1, 2, State::AwaitingReview);
+    changed.revision = 2;
+    changed.plan.basis.push_str("-different");
+    assert_eq!(
+        replay(vec![first.clone(), changed]).err(),
+        Some(Error::Storage)
+    );
+    assert_eq!(replay(vec![second]).err(), Some(Error::Storage));
+    assert_eq!(
+        replay(vec![first, row(3, 1, State::AwaitingReview)]).err(),
+        Some(Error::Storage)
+    );
+    for next in [
+        row(2, 3, State::Validating),
+        row(3, 1, State::AwaitingReview),
+    ] {
+        for blocked in [false, true] {
+            let mut rows = running.clone();
+            if blocked {
+                rows.push(row(1, 5, uncertain()));
+            }
+            rows.push(next.clone());
+            assert_eq!(replay(rows).err(), Some(Error::Storage));
+        }
+    }
+    // Status and cancellation of a separate approved review can coexist
+    // with another transaction's worker. Recovery must still quarantine it.
+    let mut rows = running;
+    rows.push(row(2, 3, State::Cancelled));
+    let restored = replay(rows)?;
+    assert_eq!(restored.status(TransactionId(2))?.state, State::Cancelled);
+    assert!(matches!(
+        restored.status(TransactionId(1))?.state,
+        State::OutcomeUnknown { .. }
+    ));
+    Ok(())
+}

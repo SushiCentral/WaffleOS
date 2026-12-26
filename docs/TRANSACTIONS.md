@@ -135,9 +135,12 @@ appended transitions are synced before success. In particular, `Executing` must
 persist before the backend is called. A failed/uncertain write poisons the
 coordinator: it cannot continue with potentially stale in-memory status.
 
-Replay checks complete newline-terminated records and legal transitions. Torn,
-oversized or inconsistent records are refused; no automatic repair discards
-evidence. Limits are 16 MiB of journal data, 128 KiB per record and 256 IDs.
+Replay checks complete newline-terminated records and legal transitions.
+Nullable commit and size fields must be present. Unknown state fields,
+skipped IDs, overlapping workers and new work during quarantine stop replay.
+A restart can invalidate approval but cannot replace an unexecuted plan.
+Torn, oversized or inconsistent records stay available for inspection.
+Limits are 16 MiB of journal data, 128 KiB per record and 256 IDs.
 Capacity exhaustion refuses work. Retention and compaction are not implemented.
 
 After restart, pending reviews, approvals and validation require another review
@@ -145,8 +148,7 @@ revision. `Executing` becomes `OutcomeUnknown`. Verified terminal outcomes stay
 terminal and cannot execute again. An unknown outcome blocks new prepare and
 execution work, including a new key. Only a backend implementing read-only
 verification can release this quarantine. It must verify either the entire
-previous state
-(`Unchanged`) or the entire approved result (`Applied`). A reconciled record
+previous state (`Unchanged`) or the entire approved result (`Applied`). A reconciled record
 is terminal. The original transaction cannot execute again. A new request
 needs its own review. A partial result, unsupported backend, timeout or
 failed journal write leaves further execution blocked. The evidence describes

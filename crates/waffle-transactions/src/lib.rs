@@ -107,8 +107,7 @@ impl Store {
         if self.poisoned {
             return Err(Error::Storage);
         }
-        record.validate()?;
-        validate_transition(self.records.get(&record.id), &record)?;
+        validate_entry(&self.records, &record)?;
         if let Err(error) = self.journal.append(&record) {
             // Even an apparently failed write may have reached disk. Do not
             // continue based on an in-memory view that might now be stale.
@@ -136,18 +135,8 @@ impl Coordinator {
     pub fn open(backend: Arc<dyn Backend>, mut journal: Box<dyn Journal>) -> Result<Arc<Self>> {
         let mut records = BTreeMap::<TransactionId, Record>::new();
         for record in journal.load()? {
-            record.validate()?;
-            validate_transition(records.get(&record.id), &record)?;
-            if records
-                .values()
-                .any(|other| other.id != record.id && other.key == record.key)
-            {
-                return Err(Error::Storage);
-            }
+            validate_entry(&records, &record)?;
             records.insert(record.id, record);
-            if records.len() > 256 {
-                return Err(Error::Capacity);
-            }
         }
         let mut store = Store {
             journal,
@@ -436,6 +425,37 @@ fn selected(store: &Store, id: TransactionId, revision: u64) -> Result<Record> {
     }
     Ok(record.clone())
 }
+
+// Check invariants across IDs as well as each transaction's state machine.
+// Restart can invalidate pending approvals while another record is uncertain.
+// It can never start new work while a worker or quarantine owns the slot.
+fn validate_entry(records: &BTreeMap<TransactionId, Record>, next: &Record) -> Result<()> {
+    next.validate()?;
+    let previous = records.get(&next.id);
+    validate_transition(previous, next)?;
+    if previous.is_none() {
+        if records.len() >= 256 {
+            return Err(Error::Capacity);
+        }
+        if next.id.0 != records.len() as u64 + 1
+            || records.values().any(|other| other.key == next.key)
+        {
+            return Err(Error::Storage);
+        }
+    }
+    if (previous.is_none() || next.state == State::Validating)
+        && records.values().any(|other| {
+            matches!(
+                other.state,
+                State::Validating | State::Executing | State::OutcomeUnknown { .. }
+            )
+        })
+    {
+        return Err(Error::Storage);
+    }
+    Ok(())
+}
+
 fn validate_transition(previous: Option<&Record>, next: &Record) -> Result<()> {
     let Some(previous) = previous else {
         return if next.event == 1 && next.revision == 1 && next.state == State::AwaitingReview {
@@ -451,11 +471,12 @@ fn validate_transition(previous: Option<&Record>, next: &Record) -> Result<()> {
         return Err(Error::Storage);
     }
     if next.revision == previous.revision.checked_add(1).ok_or(Error::Storage)? {
-        return if next.state == State::AwaitingReview
-            && matches!(
-                previous.state,
-                State::AwaitingReview | State::Approved | State::Validating | State::Executing
-            ) {
+        let can_review = match previous.state {
+            State::AwaitingReview | State::Approved => next.plan == previous.plan,
+            State::Validating | State::Executing => true,
+            _ => false,
+        };
+        return if can_review && next.state == State::AwaitingReview {
             Ok(())
         } else {
             Err(Error::Storage)
