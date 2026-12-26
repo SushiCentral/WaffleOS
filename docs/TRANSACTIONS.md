@@ -229,6 +229,14 @@ also rejects incomplete, duplicate and out-of-order observations. It never
 stores the snapshot as proof of recovery. Reconciliation performs a fresh
 read and can end quarantine only if every ref matches the same endpoint.
 
+The guest also exercises two out-of-band settings changes. A per-app override
+removes Wayland access without changing the installed commit. While it is
+active the worker refuses execution, inspection and reconciliation. The
+fixture saves the override outside the installation, checks that it is no
+longer active and verifies the old inventory before continuing. The last
+test changes the title of the configured remote without disabling signature
+verification. This narrow adapter refuses even that configuration drift.
+
 ## Validation and next gate
 
 Portable tests cover exact/missing consent, duplicate requests, changed

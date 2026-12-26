@@ -13,7 +13,7 @@ mod transport;
 use protocol::{Command, Failure};
 use transport::{Client, TestServer};
 
-use adapter::{UserFlatpak, fixture};
+use adapter::{UserFlatpak, change_settings, fixture};
 use nix::unistd::geteuid;
 use std::{path::Path, sync::Arc, time::Duration};
 use waffle_system_api::packages::{InstallationScope, PackageSource};
@@ -226,6 +226,29 @@ async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
         Err(Failure::ReconciliationRequired)
     );
     assert_eq!(read("unblock").await?, before);
+    // The installed commit did not change, but an external permission
+    // override invalidates the declaration we showed during review.
+    change_settings("add-override")
+        .await
+        .map_err(|_| Failure::Planning)?;
+    assert_eq!(
+        service.inspect(changed.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(
+        service.reconcile(changed.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(service.status(changed.id).await?, failed);
+    assert!(matches!(
+        UserFlatpak.apply(&changed.plan).await,
+        ApplyOutcome::Refused(_)
+    ));
+    change_settings("save-override")
+        .await
+        .map_err(|_| Failure::Planning)?;
+    assert_eq!(read("inventory").await?, before);
+    println!("phase: permission-override-refused");
     let (blocked, observations) = service.inspect(changed.id).await?;
     assert_eq!(blocked, failed);
     assert_eq!(
@@ -392,7 +415,21 @@ async fn partial_install() -> Result<(), Failure> {
         Err(Failure::ReconciliationRequired)
     );
     assert_eq!(read("inventory").await?, before);
-    server.close().await.map_err(|_| Failure::Transport)?;
     println!("phase: partial-install-quarantined");
+    change_settings("rename-remote-title")
+        .await
+        .map_err(|_| Failure::Planning)?;
+    assert_eq!(
+        client.inspect(partial.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(
+        client.reconcile(partial.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(client.status(partial.id).await?, partial);
+    assert!(UserFlatpak.plan(&intent(Action::Install)).await.is_err());
+    server.close().await.map_err(|_| Failure::Transport)?;
+    println!("phase: remote-change-refused");
     Ok(())
 }

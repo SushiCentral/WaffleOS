@@ -131,6 +131,13 @@ pub(super) async fn fixture(action: &str) -> io::Result<Inventory> {
     invoke(FIXTURE, action, &(), None).await
 }
 
+pub(super) async fn change_settings(action: &str) -> io::Result<()> {
+    match invoke::<bool>(FIXTURE, action, &(), None).await? {
+        true => Ok(()),
+        false => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
 async fn worker(mode: &str, payload: &impl Serialize) -> io::Result<Response> {
     invoke(WORKER, mode, payload, None).await
 }

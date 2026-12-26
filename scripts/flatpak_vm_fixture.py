@@ -68,6 +68,37 @@ def publish(version: str) -> None:
             state.write(sha([hashlib.sha256(item).hexdigest() for item in (config, trusted)]))
 
 
+def change_settings(action: str) -> None:
+    """Simulate a separate user action on this disposable installation only."""
+    app = APP.split("/")[1]
+    overrides = DATA / "overrides"
+    if action == "add-override":
+        _, _, installed = Adapter().snapshot()
+        require(set(installed) == {APP, RUNTIME}, "Requires both installed fixture refs.")
+        run("flatpak", "--user", "override", "--nosocket=wayland", app)
+        require("!wayland" in run("flatpak", "--user", "override", "--show", app),
+                "The test override is missing.")
+    elif action == "save-override":
+        saved = ROOT / "observed-override"
+        require(not os.path.lexists(saved) and overrides.resolve(strict=True) == overrides
+                and list(overrides.iterdir()) == [overrides / app]
+                and b"!wayland" in keyfile_bytes(overrides / app), "Unexpected override data.")
+        overrides.rename(saved)
+        require(not run("flatpak", "--user", "override", "--show", app).strip(),
+                "The test override is still active.")
+        Adapter().snapshot()
+    elif action == "rename-remote-title":
+        _, _, installed = Adapter().snapshot()
+        require(set(installed) == {RUNTIME}, "Expected only the disposable runtime.")
+        # Change only a display setting. Signature verification remains enabled.
+        run("flatpak", "--user", "remote-modify", "--title=ChangedFixture", REMOTE)
+        config = keyfile_bytes(DATA / "repo/config")
+        require(b"ChangedFixture" in config and b"gpg-verify=true" in config
+                and b"gpg-verify-summary=true" in config, "Unexpected test remote settings.")
+    else:
+        require(False, "Unknown fixture settings change.")
+
+
 def main() -> None:
     boundary()
     require(len(sys.argv) == 2, "One fixture action required.")
@@ -88,6 +119,10 @@ def main() -> None:
         print(json.dumps(installed))
         return
     with exclusive():
+        if action in ("add-override", "save-override", "rename-remote-title"):
+            change_settings(action)
+            print("true")
+            return
         if action == "block":
             (ROOT / "block-payload").touch(mode=0o600, exist_ok=False)
         elif action == "unblock":

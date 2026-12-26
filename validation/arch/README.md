@@ -293,8 +293,9 @@ a private home, XDG directories, installation, repository and transaction
 journal. It never starts a production daemon or launches the test app.
 
 A successful report contains the ordered phases from `client-reconnected`
-through `partial-install-quarantined`, credential checks for a second user
-and root, and live samples for four transfers. The two deliberate HTTP
+through `remote-change-refused`, credential checks for a second user
+and root, and live samples for four transfers. A real permission override and
+a change to the remote title both prevent verification. The two deliberate HTTP
 refusals have different outcomes. The unchanged update can be reconciled
 after verification. A partial installation keeps new work blocked even
 after restart. The test deliberately leaves this final state inside the
