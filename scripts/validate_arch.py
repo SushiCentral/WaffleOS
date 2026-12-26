@@ -29,6 +29,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RESPONSE = 1024 * 1024
 MAX_UPDATES = 750
+API_VERSION = 2
+PAGE_SIZE = 100
 
 
 class ValidationError(Exception):
@@ -40,10 +42,11 @@ def require(condition: bool, summary: str) -> None:
         raise ValidationError(summary)
 
 
-def preflight(remote: str | None) -> None:
+def preflight(remote: str | None, scope: str = "system") -> None:
     require(sys.platform == "linux", "Native validation requires Linux; no Windows fallback is used.")
     require(os.geteuid() != 0, "Run native validation as an ordinary user, not root.")
     require(os.getuid() == os.geteuid() and os.getgid() == os.getegid(), "Set-ID execution is refused.")
+    require(scope in ("system", "user"), "Flatpak scope must be system or user.")
     require(platform.machine() == "x86_64", "This validation target is currently x86-64 only.")
     release = Path("/etc/os-release").read_text(encoding="utf-8")
     require(any(line in ("ID=arch", 'ID="arch"') for line in release.splitlines()), "Native package validation requires Arch Linux.")
@@ -91,7 +94,7 @@ def wait_ready(process: subprocess.Popen, path: Path) -> None:
         require(process.poll() is None, "The daemon exited before becoming ready.")
         if path.exists():
             try:
-                response = exchange(path, b'{"version":1,"id":1,"operation":{"type":"health"}}')
+                response = exchange(path, json.dumps({"version": API_VERSION, "id": 1, "operation": {"type": "health"}}).encode())
                 if response.get("outcome", {}).get("status") == "ok":
                     return
             except (OSError, json.JSONDecodeError):
@@ -113,12 +116,56 @@ def cli_response(binary: Path, env: dict, *args: str) -> dict:
     require(len(result.stderr) <= 65536, "The diagnostic client returned excessive diagnostics.")
     response = json.loads(result.stdout)
     outcome = response.get("outcome", {})
-    require(response.get("version") == 1 and outcome.get("status") in ("ok", "error"), "The diagnostic client returned an invalid response.")
+    require(response.get("version") == API_VERSION and outcome.get("status") in ("ok", "error"), "The diagnostic client returned an invalid response.")
     if outcome["status"] == "ok":
         require(result.returncode == 0, "The diagnostic client returned success with a failing exit status.")
     else:
         require(result.returncode != 0 and isinstance(outcome.get("error"), dict), "The diagnostic client returned an invalid error response.")
     return response
+
+
+def pacman_inventory(client: Path, env: dict) -> dict[str, str]:
+    """Compare every API page with the local pacman database, then reuse its versions."""
+    result = subprocess.run(
+        ["/usr/bin/pacman", "-Q"],
+        env={**env, "LC_ALL": "C"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=20,
+        check=False,
+    )
+    require(result.returncode == 0 and not result.stderr, "pacman could not query installed packages.")
+    require(0 < len(result.stdout) <= 4 * MAX_RESPONSE, "pacman returned an empty or oversized inventory.")
+    rows = [line.split() for line in result.stdout.decode("utf-8").splitlines()]
+    require(all(len(row) == 2 for row in rows), "pacman returned an invalid installed package record.")
+    versions = dict(rows)
+    require(len(versions) == len(rows), "pacman returned duplicate installed package names.")
+    names = sorted(versions)
+    # Derive every expected offset locally. A server returning a stale or cyclic
+    # next_offset cannot skip rows or keep the validator in an infinite loop.
+    for offset in range(0, len(names), PAGE_SIZE):
+        args = ["installed", "system"]
+        if offset:
+            args.append(str(offset))
+        data = cli(client, env, *args)
+        page = data.get("results", {})
+        end = offset + PAGE_SIZE
+        expected = [
+            {"name": name, "id": name, "version": versions[name], "origin": None,
+             "scope": "system", "source": "system"}
+            for name in names[offset:end]
+        ]
+        require(
+            data.get("type") == "installed" and page == {
+                "packages": expected,
+                "total": len(names),
+                "failures": [],
+                "offset": offset,
+                "next_offset": end if end < len(names) else None,
+            },
+            "The installed-package page differs from pacman's local inventory.",
+        )
+    return versions
 
 
 def pacman_updates(env: dict) -> tuple[list[dict], int]:
@@ -349,7 +396,7 @@ def expect_startup_refusal(binary: Path, config: Path, env: dict, log) -> None:
         cleanup_daemon(process)
 
 
-def smoke(report: dict, remote: str | None) -> None:
+def smoke(report: dict, remote: str | None, scope: str = "system") -> None:
     daemon = ROOT / "target/debug/waffled"
     client = ROOT / "target/debug/waffle-client"
     require(daemon.is_file() and client.is_file(), "The validation build did not produce both binaries.")
@@ -359,7 +406,7 @@ def smoke(report: dict, remote: str | None) -> None:
         runtime = base / "runtime"
         runtime.mkdir(mode=0o700)
         config = base / "waffled.toml"
-        config.write_text("backend_timeout_ms = 5000\nrequest_timeout_ms = 15000\n" + (f'flatpak_remote = "{remote}"\n' if remote else ""), encoding="utf-8")
+        config.write_text(f'backend_timeout_ms = 5000\nrequest_timeout_ms = 15000\nflatpak_scope = "{scope}"\n' + (f'flatpak_remote = "{remote}"\n' if remote else ""), encoding="utf-8")
         env = os.environ.copy()
         env["XDG_RUNTIME_DIR"] = str(runtime)
         path = runtime / "waffle/waffled.sock"
@@ -380,46 +427,35 @@ def smoke(report: dict, remote: str | None) -> None:
                 require(bool(candidates), "Existing pacman databases did not contain bash.")
                 package = cli(client, env, "metadata", "system", candidates[0]["id"])["package"]
                 require(package["id"] == candidates[0]["id"], "Package metadata identity did not match search.")
-                installed = cli(client, env, "installed")
-                pacman_inventory = subprocess.run(
-                    ["/usr/bin/pacman", "-Q"],
-                    env={**env, "LC_ALL": "C"},
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=20,
-                    check=False,
-                )
-                require(pacman_inventory.returncode == 0, "pacman could not query installed packages.")
-                expected = [
-                    {"name": name, "version": version}
-                    for name, version in (
-                        line.split(" ", 1)
-                        for line in pacman_inventory.stdout.decode("utf-8").splitlines()
+                require(package["scope"] == "system", "Pacman metadata returned an invalid scope.")
+                installed = pacman_inventory(client, env)
+                if Path("/usr/bin/flatpak").is_file():
+                    flatpak_inventory = cli(client, env, "installed", "flatpak")["results"]
+                    require(
+                        not flatpak_inventory["failures"]
+                        and all(item["scope"] == scope and item["source"] == "flatpak"
+                                for item in flatpak_inventory["packages"]),
+                        "Flatpak inventory failed or crossed installation scopes.",
                     )
-                ]
-                require(bool(expected), "pacman returned an empty inventory on the validation host.")
-                expected.sort(key=lambda item: item["name"])
-                installed_results = installed.get("results", {})
-                require(
-                    installed.get("type") == "installed"
-                    and installed_results.get("packages") == expected[:1000]
-                    and installed_results.get("truncated") is (len(expected) > 1000),
-                    "The installed-package response differs from pacman's local inventory.",
-                )
+                    report["observations"]["flatpak_installed_inventory"] = {"scope": scope, "count": flatpak_inventory["total"]}
                 available_updates, updates_exit_code = pacman_updates(env)
                 updates = cli(client, env, "updates")
                 compare_updates(updates, available_updates)
                 upgrade_preview = native_upgrade_preview(
                     client,
                     env,
-                    {item["name"]: item["version"] for item in expected},
+                    installed,
                 )
                 report["observations"].update(
                     {
                         "native_client_daemon": "passed",
                         "system_package": package["id"],
-                        "installed_packages": len(installed_results["packages"]),
-                        "installed_packages_truncated": installed_results["truncated"],
+                        "installed_packages": len(installed),
+                        "installed_inventory": {
+                            "status": "passed",
+                            "count": len(installed),
+                            "first_page": min(len(installed), PAGE_SIZE),
+                        },
                         "available_updates": len(available_updates),
                         "available_updates_truncated": updates["results"]["truncated"],
                         "pacman_updates_exit_code": updates_exit_code,
@@ -433,12 +469,14 @@ def smoke(report: dict, remote: str | None) -> None:
                     require(bool(matches), "The existing Flatpak catalog contained no matching application.")
                     item = cli(client, env, "metadata", "flatpak", matches[0]["id"])["package"]
                     require(item["origin"] == remote, "Flatpak returned an unexpected origin.")
+                    require(item["scope"] == scope, "Flatpak returned an unexpected installation scope.")
                     report["observations"]["flatpak_package"] = item["id"]
                 for payload, code in [
                     (b"not-json", "malformed_request"),
                     (b'{"version":99,"id":7,"operation":{"type":"health"}}', "unsupported_version"),
-                    (b'{"version":1,"id":7,"operation":{"type":"install"}}', "unsupported_operation"),
-                    (b'{"version":1,"id":7,"operation":{"type":"health","username":"root"}}', "unsupported_operation"),
+                    (b'{"version":1,"id":7,"operation":{"type":"health"}}', "unsupported_version"),
+                    (b'{"version":2,"id":7,"operation":{"type":"install"}}', "unsupported_operation"),
+                    (b'{"version":2,"id":7,"operation":{"type":"health","username":"root"}}', "unsupported_operation"),
                     (b"x" * 16384, "invalid_input"),
                 ]:
                     outcome = exchange(path, payload).get("outcome", {})
@@ -470,12 +508,13 @@ def smoke(report: dict, remote: str | None) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--flatpak-remote", help="An existing default system remote; never added by this runner.")
+    parser.add_argument("--flatpak-remote", help="An existing remote in the selected scope; never added by this runner.")
+    parser.add_argument("--flatpak-scope", choices=("system", "user"), default="system", help="Flatpak installation namespace; default system.")
     args = parser.parse_args()
-    report = {"schema_version": 1, "started_utc": dt.datetime.now(dt.timezone.utc).isoformat(), "status": "failed", "checks": [], "observations": {}, "limitations": ["Container runs do not validate VM boot, systemd, cross-user credentials or recovery.", "Flatpak is tested only when an existing remote is explicitly selected."]}
+    report = {"schema_version": 1, "started_utc": dt.datetime.now(dt.timezone.utc).isoformat(), "status": "failed", "checks": [], "observations": {}, "limitations": ["Container runs do not validate VM boot, systemd, cross-user credentials or recovery.", "Flatpak catalog reads are tested only when an existing remote is explicitly selected; local inventory is checked separately when the tool exists."]}
     report_path = None
     try:
-        preflight(args.flatpak_remote)
+        preflight(args.flatpak_remote, args.flatpak_scope)
         evidence = ROOT / ".local/validation"
         try:
             evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -484,7 +523,7 @@ def main() -> int:
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         report_path = evidence / f"arch-{stamp}.json"
         report["versions"] = {name: version(name) for name in ("rustc", "cargo", "pacman")}
-        if args.flatpak_remote:
+        if Path("/usr/bin/flatpak").is_file():
             report["versions"]["flatpak"] = version("flatpak")
         checks = [
             ("runner safety", [sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-v"]),
@@ -500,11 +539,14 @@ def main() -> int:
         integration_env = os.environ.copy()
         integration_env["WAFFLE_ARCH_INTEGRATION"] = "1"
         run_check(report, "native pacman", ["cargo", "test", "-p", "waffle-package-engine", "--locked", "--test", "arch_read_only", "pacman_", "--", "--ignored"], env=integration_env)
+        if Path("/usr/bin/flatpak").is_file():
+            run_check(report, "native Flatpak installed scopes", ["cargo", "test", "-p", "waffle-package-engine", "--locked", "--test", "arch_read_only", "flatpak_installed_scopes", "--", "--ignored", "--exact"], env=integration_env)
         if args.flatpak_remote:
             integration_env["WAFFLE_TEST_FLATPAK_REMOTE"] = args.flatpak_remote
+            integration_env["WAFFLE_TEST_FLATPAK_SCOPE"] = args.flatpak_scope
             run_check(report, "native Flatpak", ["cargo", "test", "-p", "waffle-package-engine", "--locked", "--test", "arch_read_only", "flatpak_cached_catalog_then_metadata", "--", "--ignored", "--exact"], env=integration_env)
         print("Checking real client, daemon, permissions, protocol and shutdown...", flush=True)
-        smoke(report, args.flatpak_remote)
+        smoke(report, args.flatpak_remote, args.flatpak_scope)
         report["status"] = "passed"
         return 0
     except (ValidationError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:

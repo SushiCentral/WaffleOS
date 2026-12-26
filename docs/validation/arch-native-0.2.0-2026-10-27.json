@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "started_utc": "2026-10-27T11:31:57.165488+00:00",
+  "status": "passed",
+  "checks": [
+    {
+      "name": "runner safety",
+      "exit_code": 0,
+      "seconds": 0.365
+    },
+    {
+      "name": "formatting",
+      "exit_code": 0,
+      "seconds": 0.215
+    },
+    {
+      "name": "clippy",
+      "exit_code": 0,
+      "seconds": 19.935
+    },
+    {
+      "name": "locked build",
+      "exit_code": 0,
+      "seconds": 16.016
+    },
+    {
+      "name": "unit and protocol tests",
+      "exit_code": 0,
+      "seconds": 12.903
+    },
+    {
+      "name": "native pacman",
+      "exit_code": 0,
+      "seconds": 1.479
+    },
+    {
+      "name": "native Flatpak installed scopes",
+      "exit_code": 0,
+      "seconds": 0.165
+    }
+  ],
+  "observations": {
+    "installed_inventory": {
+      "status": "passed",
+      "count": 285,
+      "first_page": 100
+    },
+    "flatpak_installed_inventory": {
+      "scope": "system",
+      "count": 0
+    },
+    "native_client_daemon": "passed",
+    "system_package": "core/bash",
+    "socket_mode": "0600",
+    "directory_mode": "0700",
+    "malformed_protocol": "passed",
+    "duplicate_start": "passed",
+    "sigterm_sigint_cleanup": "passed",
+    "path_collision_preserved": "passed",
+    "unsafe_runtime_refused": "passed"
+  },
+  "limitations": [
+    "Container runs do not validate VM boot, systemd, cross-user credentials or recovery.",
+    "Flatpak catalog reads are tested only when an existing remote is explicitly selected; local inventory is checked separately when the tool exists."
+  ],
+  "versions": {
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Arch Linux rust 1:1.99.1-1)",
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27) (Arch Linux rust 1:1.99.1-1)",
+    "pacman": ".--.                  Pacman v7.1.0 - libalpm v16.0.1\n/ _.-' .-.  .-.  .-.   Copyright (C) 2006-2025 Pacman Development Team\n\\  '-. '-'  '-'  '-'   Copyright (C) 2002-2006 Judd Vinet\n '--'\n                       This program may be freely redistributed under\n                       the terms of the GNU General Public License.",
+    "flatpak": "Flatpak 1.18.4"
+  },
+  "finished_utc": "2026-10-27T11:32:48.889933+00:00"
+}

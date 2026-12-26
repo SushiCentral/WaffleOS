@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Optional signed-cache fixture environment; build the standard local image first.
+FROM waffle-arch-validation:local
+USER root
+RUN pacman -Syu --noconfirm --needed flatpak gnupg
+USER 10001:10001
+# Fetch locked build/test dependencies before running without external networking.
+RUN cargo fetch --locked
+CMD ["bash", "-e", "-c", "python scripts/validate_arch.py && python scripts/validate_flatpak_fixture.py"]

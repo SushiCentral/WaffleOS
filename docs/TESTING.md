@@ -1,6 +1,140 @@
 # Testing and evidence
 
-## Foundation 0.1.1 — current validation, 25 October 2026
+## Reading the evidence
+
+Each run below records one version, toolchain and test environment. The October
+API 2 work and November Arch experiments developed independently. Their original
+test counts describe those revisions. For the combined workspace, run the
+[development checks](DEVELOPMENT.md#checks) and [native validation](../validation/arch/README.md).
+The installed package upgrade, synthetic full-system upgrade and delegated
+cgroup validation are three separate guest tests.
+
+## Arch upgrades and backend cleanup on Foundation 0.1.1 — 30 November 2026
+
+The [signed HTTP fixture](validation/flatpak-cached-2026-11-30.json) reports
+38 Rust tests, 23 Python tests and four opt-in native checks. On Arch with
+Flatpak 1.18.6, it warmed the ordinary user's cache from a system remote over
+loopback in a network-isolated container. The real CLI returned the same row
+after the server stopped. The native engine and client/daemon passed search
+and exact metadata checks. In the same run, pacman listed 288 installed packages
+and no available updates. The preview reported no changes, left database bytes
+unchanged and passed the separate synthetic libalpm fixtures.
+
+The [public Flathub run](validation/flathub-catalog-2026-11-30.json) loaded
+3,574 catalog rows from the existing signed system remote. Waffle found GNOME
+Calculator and retrieved exact metadata before and after disconnecting the
+container. Raw cached output matched across the outage. An empty cache returned
+`backend_failure` for both requests. Remote configuration stayed unchanged and
+the test installed no Flatpak apps or runtimes.
+
+The [cgroup v2 guest](validation/backend-cgroup-2026-11-30.json) stopped
+detached descendants after leader exit, timeout, output overflow and cancellation.
+Each command's cgroup was removed before the unit stopped. This used explicit
+delegation inside QEMU. The packaged daemon uses process groups.
+The separate [authorized upgrade experiment](../validation/arch/README.md#authorized-upgrade-guest)
+exercises approval, progress and interruption handling inside a synthetic
+guest package database. Its helper is excluded from the Arch package.
+
+## Transaction-contract follow-up — 27 October 2026
+
+The separate `waffle-transactions` library passed **14 portable tests on Windows**
+and **17 on native Arch**, including three Linux journal tests. The full workspace
+passed **44 Rust tests on Windows** and **50 on Arch**, with **22 Python tooling
+tests** on each. Formatting, Clippy with warnings denied and locked builds passed.
+Linux-target all-target Clippy also passed under Rust 1.94.1 on Windows, checking
+the minimum-version Linux journal code without claiming runtime execution.
+The Arch run used an ordinary UID in a network-isolated container and additionally
+passed real pacman integration, Flatpak installed-scope reads and client/daemon
+inventory/protocol/lifecycle smoke checks. See
+[native evidence](validation/transactions-native-2026-10-27.json).
+
+Coverage includes missing/stale consent, changed dependencies/origin/permissions,
+commit-boundary changes, duplicate requests, reconnects, concurrency, safe
+cancellation, backend panic/refusal/uncertainty, failed planning, capacity, journal
+failure before/after execution, legal replay and restart invalidation. Linux adds
+real private-file locks, mode/link refusal, torn/oversized-record rejection and
+runtime shutdown with an executing entry on disk, recovered as uncertain.
+
+These are simulated package backends. The file journal is real, but no package
+transaction is performed. Physical power loss, native transaction recovery,
+backend atomic plan enforcement, privileged authorization and production writable
+IPC remain untested. [TRANSACTIONS.md](TRANSACTIONS.md) defines the remaining gate.
+
+The 0.1.1-to-0.2.0 VM upgrade attempt failed during container Arch-root
+provisioning on required pacman/GPGME signature checks. No guest booted and the
+upgrade did not execute. Keyring initialization, preloaded repository signatures
+and a separate download phase did not resolve it. Standalone cached-kernel
+verification passed but is not a bootstrap/VM pass. See
+[failed evidence](validation/system-vm-api2-provision-failed-2026-10-27.json) and
+[follow-up report](SESSION_REPORT-2026-10-27-transactions.md).
+
+## Foundation 0.2.0 / API 2 — 27 October 2026
+
+| Actually executed check | Result |
+| --- | --- |
+| Windows Rust/Cargo 1.94.1 formatting, all-target Clippy and locked build | Passed |
+| Windows locked workspace Rust suite | 30 passed |
+| Python tooling/fixture boundary suite | 22 passed on Windows and native Arch |
+| Native Arch formatting, Clippy, locked build and Rust suite | Passed; 33 Rust tests, 3 opt-in tests excluded from normal suite |
+| Explicit pacman search/metadata and installed-inventory pages | Passed |
+| Explicit Flatpak local installed inventory, system and user scopes | Passed against empty installations; non-empty parser behavior covered by fixtures |
+| Real client/daemon inventory, scope, permissions, malformed/version rejection and shutdown | Passed |
+| Signed synthetic user-scope HTTP catalog with server stopped before cached reads | Passed through native adapter and real client/daemon |
+| Checked-in Docker/CI-equivalent build and runtime commands | Passed locally; runtime used network=none, no host/socket mounts or published ports |
+| 0.2.0 makepkg release suite, archive/notices/linkage and extracted binaries | Passed; 33 Rust tests, 22 Python tests, packaged inventory/read path |
+| Workflow YAML parse and local Markdown links | Passed |
+| Actual GitHub-hosted workflow execution | Not run; workflow is local pending an authorized push |
+| Installed 0.1.x-to-0.2.0 upgrade, systemd manager enforcement on 0.2.0 | Not run; older 0.1.1 evidence below is version-specific |
+
+See [native evidence](validation/arch-native-0.2.0-2026-10-27.json) and
+[signed cache evidence](validation/flatpak-cache-0.2.0-2026-10-27.json). The final
+native report enumerated 285 system packages, with 100 on the first page and
+verified non-overlapping subsequent pages. Flatpak installed sets were empty;
+the signed catalog application was not installed and no runtime was downloaded.
+The [0.2.0 package evidence](validation/arch-package-0.2.0-2026-10-27.json)
+records the exact archive checksum and inspected staged binaries. No package
+was installed or service enabled by this packaging run. Its copied archive hash
+was rechecked; local artifacts are under the ignored
+`.local/arch-package/validated-0.2.0-2026-10-27/` directory.
+
+The Windows checks for this revision were
+
+```text
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --locked
+python -m unittest discover -s scripts/tests -v
+```
+
+The native CI commands in the 27 October workflow were exercised
+locally using the checked-in Dockerfile and Dockerfile.flatpak. Image builds
+installed dependencies/fetched locked crates inside disposable images. Execution
+used ordinary UID/GID 10001 with no external network. Normal native validation
+opted into pacman and Flatpak inventory tests; the separate signed fixture opted
+into cached catalog/metadata after warming and stopping its loopback server.
+`remote-add` can itself populate a cache: the initial cached observation is not
+proof of an empty-cache state. Preserving XDG_CACHE_HOME makes the Rust backends
+use the fixture's actual private cache rather than an accidental default cache.
+
+The earlier file-remote failure remains historical evidence. A first attempt at
+the new isolated-HOME fixture was stopped because Cargo's default cache location
+changed with HOME; the harness now preserves CARGO_HOME and requires offline
+Cargo. Subsequent standalone and CI-equivalent runs passed. No public remote was
+added, no signature bypass was used, and private test keys remain ignored.
+
+This establishes the synthetic user-cache path, not Flathub/public catalog
+compatibility, system-scope positive cache behavior, app/runtime installation,
+recovery or an OS image. API 2 requires matching binaries and explicit service
+restart; the updated VM upgrade harness retains the previous matching client
+when checking that a protocol-changing package upgrade does not restart a daemon.
+That new installed upgrade still needs its own execution.
+
+The [implementation plan](IMPLEMENTATION_PLAN.md) and
+[inventory/scope decision](decisions/ADR-0007-installed-inventory-and-scope.md)
+explain the feature boundaries and remaining stages.
+
+## Foundation 0.1.1 — validation, 25 October 2026
 
 | Actually executed check | Result |
 | --- | --- |
@@ -12,13 +146,10 @@
 | Explicit native pacman search/exact metadata integration | Passed |
 | Actual client, daemon, permissions, malformed protocol and shutdown | Passed in Arch userspace |
 | Backend timeout, output overflow and cancellation with a real descendant | All three stop leader and descendant |
-| Delegated cgroup v2 with a descendant in a new Unix session | [Passed in QEMU](validation/backend-cgroup-2026-11-30.json) after leader exit, timeout, output overflow, and cancellation. Each per-command cgroup was removed. |
 | Arch 0.1.1 package build, archive/notice checks and staged binary reads | Passed |
 | Direct-kernel Arch boot and package lifecycle in unprivileged QEMU TCG | Passed: clean install, user service and reads, cross-user/root denial, pacman-lock preservation, enable/restart/stop/start/disable/reinstall, 0.1.0→0.1.1 upgrade and removal |
 | Flatpak 1.18.4 signed local repository CLI and recorded parser fixture | Passed |
 | Flatpak cached native integration against that file remote | Failed: no per-user cached summary |
-| Flatpak 1.18.6 cached search and metadata from a signed synthetic HTTP remote | Passed through the native engine and CLI/daemon with the loopback server stopped |
-| Flatpak 1.18.6 cached search and metadata against public Flathub | Passed with a warmed cache online and offline. An empty cache returned `backend_failure` for both requests. |
 
 The [native runner evidence](validation/arch-native-0.1.1-2026-10-25.json)
 records the debug run before the additional recorded Flatpak fixture test.
@@ -44,17 +175,8 @@ the subprocess fixture, never for production backend selection.
 The [Flatpak fixture](validation/flatpak-local-fixture-2026-10-25.json) records
 a synthetic application exported through the real signed CLI pipeline. No
 application/runtime was installed. The [failed cached run](validation/flatpak-cached-failed-2026-10-25.json)
-is retained as a failure. On 30 November 2026, the [signed HTTP fixture](validation/flatpak-cached-2026-11-30.json)
-warmed the ordinary user's cache over loopback in a network-disabled Arch
-container. The real Flatpak CLI returned the same catalog row after the server
-stopped, and Waffle's native engine and CLI/daemon both passed search and exact
-metadata checks. The [public Flathub run](validation/flathub-catalog-2026-11-30.json)
-loaded 3,574 catalog rows from the existing signed system remote. Waffle found
-GNOME Calculator and retrieved its exact metadata before and after disconnecting
-the container. Raw cached output matched byte for byte across the outage. The
-remote configuration stayed unchanged and zero Flatpak apps or runtimes were
-installed. This records one remote and Flatpak version. The ordinary validation
-runner never adds or refreshes remotes.
+is retained as a failure. The 30 November HTTP fixture above exercised a
+different transport and cache setup.
 
 Keep detached-process/cgroup ownership, real external transaction races,
 privileged authorization/consent, mutation interruption/recovery, signed release
@@ -110,7 +232,7 @@ with the session's artifacts; the final source archive, package bytes and build
 log are under `.local/arch-package/validated-2026-10-25/`. Actual VM installation, systemd enforcement,
 upgrade/removal and live Flatpak are still future checks.
 
-## Current validation — 21 October 2026
+## First native validation — 21 October 2026
 
 The owner authorized Docker startup and a complete reinstall after the old
 installation failed. Docker Desktop 4.96.0 / Linux engine 29.9.1 now works in
@@ -195,7 +317,7 @@ operations. Empty struct variants now enforce strict fields, and the regression
 passes. Linux Clippy also caught a cleanup style warning; it was fixed before
 the final successful check. Earlier failures are not represented as final passes.
 
-## Coverage actually executed
+### Coverage exercised in the first session
 
 - Configuration defaults, partial files, bounds, unknown keys, bad level/remote,
   missing file, oversized input and non-echoing errors.
@@ -227,32 +349,34 @@ non-executable programs, stdout overflow and non-UTF-8 output. These use ordinar
 read-only coreutils and `/dev/null`/`/dev/zero` without changing the host.
 
 They are excluded by cfg on Windows. The normal locked suite and package
-lifecycle checks above execute them on Linux. No claim is made about crash
-recovery, bootloader behavior or transaction interruption.
+lifecycle checks above execute them on Linux. No claim is made about native
+package crash recovery, bootloader behavior or package transaction interruption.
 
-## Native Arch tests: opt-in
+## Native Arch tests
 
-In an ordinary-user x86-64 Arch VM with existing databases and tools:
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --workspace --locked
-WAFFLE_ARCH_INTEGRATION=1 cargo test -p waffle-package-engine --test arch_read_only pacman_search_then_exact_metadata -- --ignored --exact
-```
-
-For Flatpak, name an existing default system remote with existing catalog data:
+Run the [native validation suite](../validation/arch/README.md#existing-arch-vm)
+as an ordinary user on x86-64 Arch with existing pacman databases. To isolate
+a failure, the following commands exercise individual parts of that suite.
 
 ```sh
-WAFFLE_ARCH_INTEGRATION=1 WAFFLE_TEST_FLATPAK_REMOTE=your-existing-remote cargo test -p waffle-package-engine --test arch_read_only flatpak_cached_catalog_then_metadata -- --ignored --exact
+WAFFLE_ARCH_INTEGRATION=1 cargo test --locked -p waffle-package-engine --test arch_read_only pacman_ -- --ignored
+python scripts/validate_upgrade_preview_fixture.py
 ```
 
-These ignored tests are additionally gated by explicit environment consent and
-an Arch os-release check. They do not refresh pacman databases, add remotes,
-install, remove, or request elevation. Flatpak cached mode may still contact its
-configured remote. Record `pacman --version`, `flatpak --version`, observed cache
-behavior and actual output fixtures when running them.
+With Flatpak installed, test local inventory for both scopes. For the catalog
+check, replace `your-existing-remote` with an existing cached remote in the
+specified scope.
+
+```sh
+WAFFLE_ARCH_INTEGRATION=1 cargo test --locked -p waffle-package-engine --test arch_read_only flatpak_installed_scopes -- --ignored --exact
+WAFFLE_ARCH_INTEGRATION=1 WAFFLE_TEST_FLATPAK_SCOPE=system WAFFLE_TEST_FLATPAK_REMOTE=your-existing-remote cargo test --locked -p waffle-package-engine --test arch_read_only flatpak_cached_catalog_then_metadata -- --ignored --exact
+```
+
+These opt-in tests require explicit environment consent and an Arch os-release
+check. They do not refresh pacman databases, add remotes, install, remove or
+request elevation. Flatpak cached mode may still contact its configured remote.
+Record `pacman --version`, `flatpak --version`, observed cache behavior and actual
+output fixtures when running them.
 
 ## Remaining VM validation
 

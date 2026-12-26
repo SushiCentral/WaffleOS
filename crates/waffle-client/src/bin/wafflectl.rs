@@ -304,14 +304,7 @@ fn print_status_snapshot(stderr: &mut impl Write) -> bool {
                     },
                 ),
             );
-            if status.status == "recovery_required" {
-                stderr_line(
-                    stderr,
-                    "VM upgrade: recovery required. Preserve the journal and lock for inspection.",
-                );
-                return true;
-            }
-            false
+            status.status == "recovery_required"
         }
         Err(error) => {
             stderr_line(
@@ -323,13 +316,29 @@ fn print_status_snapshot(stderr: &mut impl Write) -> bool {
     }
 }
 
+fn failure_outcome(
+    code: Option<i32>,
+    progress_recovery: bool,
+    snapshot_recovery: bool,
+) -> (&'static str, u8) {
+    // The helper can return a general error after it started committing.
+    // Either recovery signal takes precedence over the ordinary exit class.
+    if progress_recovery || snapshot_recovery {
+        ("recovery is required", EXIT_RECOVERY_REQUIRED)
+    } else {
+        failure_class(code)
+    }
+}
+
 fn report_failure(
     stderr: &mut impl Write,
     description: &str,
     child_status: Option<&ExitStatus>,
+    progress_recovery: bool,
 ) -> u8 {
     let code = child_status.and_then(ExitStatus::code);
-    let (class, exit_code) = failure_class(code);
+    let snapshot_recovery = print_status_snapshot(stderr);
+    let (class, exit_code) = failure_outcome(code, progress_recovery, snapshot_recovery);
     let exit_text = child_status.map_or_else(String::new, |status| {
         format!(" (helper {})", exit_description(status))
     });
@@ -337,12 +346,13 @@ fn report_failure(
         stderr,
         &format!("VM upgrade: {class}{exit_text}. {description}"),
     );
-    let recovery_required = print_status_snapshot(stderr);
-    if recovery_required && exit_code == EXIT_FAILURE {
-        EXIT_RECOVERY_REQUIRED
-    } else {
-        exit_code
+    if exit_code == EXIT_RECOVERY_REQUIRED {
+        stderr_line(
+            stderr,
+            "VM upgrade: recovery required. Preserve the journal and lock for inspection.",
+        );
     }
+    exit_code
 }
 
 fn drain_progress<R: Read, W: Write>(
@@ -389,6 +399,7 @@ fn run_upgrade(stdout: &mut impl Write, stderr: &mut impl Write) -> u8 {
                 stderr,
                 &format!("could not start the fixed VM upgrade helper: {error}"),
                 None,
+                false,
             );
         }
     };
@@ -399,74 +410,45 @@ fn run_upgrade(stdout: &mut impl Write, stderr: &mut impl Write) -> u8 {
             stderr,
             "helper progress stream was unavailable",
             child_status.as_ref(),
+            false,
         );
     };
     let (parser, output_failed, read_error) = drain_progress(&mut progress_pipe, stdout);
     drop(progress_pipe);
+    let mut fail = |description: &str, status: Option<&ExitStatus>| {
+        report_failure(stderr, description, status, parser.reports_recovery())
+    };
     let child_status = match child.wait() {
         Ok(status) => status,
-        Err(error) => {
-            stderr_line(
-                stderr,
-                &format!("VM upgrade: could not reap helper: {error}."),
-            );
-            return if print_status_snapshot(stderr) {
-                EXIT_RECOVERY_REQUIRED
-            } else {
-                EXIT_FAILURE
-            };
-        }
+        Err(error) => return fail(&format!("could not reap helper: {error}"), None),
     };
-
+    let mut failed = |description: &str| fail(description, Some(&child_status));
     if output_failed {
-        return report_failure(
-            stderr,
-            "could not write progress to stdout; helper output was drained and reaped",
-            Some(&child_status),
-        );
+        return failed("could not write progress to stdout; helper output was drained and reaped");
     }
     if let Some(error) = read_error {
-        return report_failure(
-            stderr,
-            &format!("could not read the progress stream: {error}"),
-            Some(&child_status),
-        );
+        return failed(&format!("could not read the progress stream: {error}"));
     }
     if parser.malformed {
-        return report_failure(
-            stderr,
-            "progress stream was malformed or out of order",
-            Some(&child_status),
-        );
+        return failed("progress stream was malformed or out of order");
     }
     if parser.reports_recovery() {
-        return report_failure(
-            stderr,
-            "helper emitted a recovery_required terminal phase",
-            Some(&child_status),
-        );
+        return failed("helper emitted a recovery_required terminal phase");
     }
     if !parser.is_success_sequence() {
-        let description = if parser.events.is_empty() {
+        return failed(if parser.events.is_empty() {
             "progress stream ended without a terminal phase"
         } else {
             "progress stream ended before the required committed terminal phase"
-        };
-        return report_failure(stderr, description, Some(&child_status));
+        });
     }
     if !child_status.success() {
-        return report_failure(
-            stderr,
+        return failed(
             "the committed event was not accepted because the helper did not exit successfully",
-            Some(&child_status),
         );
     }
     if write_line(stdout, "VM upgrade: committed.").is_err() {
-        return report_failure(
-            stderr,
-            "could not write the completion message to stdout",
-            Some(&child_status),
-        );
+        return failed("could not write the completion message to stdout");
     }
     0
 }
@@ -577,6 +559,21 @@ mod tests {
         assert_eq!(failure_class(Some(22)).1, EXIT_REJECTED);
         assert_eq!(failure_class(Some(23)).1, EXIT_REJECTED);
         assert_eq!(failure_class(Some(25)).1, EXIT_RECOVERY_REQUIRED);
+    }
+
+    #[test]
+    fn progress_or_journal_recovery_overrides_ordinary_rejection() {
+        let parser = parse_events(
+            b"{\"version\":1,\"event\":\"commit_started\"}\n{\"version\":1,\"event\":\"recovery_required\"}\n",
+        );
+        for code in [Some(22), Some(23), Some(24), None] {
+            assert_eq!(
+                failure_outcome(code, parser.reports_recovery(), false).1,
+                EXIT_RECOVERY_REQUIRED,
+            );
+            assert_eq!(failure_outcome(code, false, true).1, EXIT_RECOVERY_REQUIRED);
+            assert_eq!(failure_outcome(code, false, false), failure_class(code));
+        }
     }
 
     #[test]

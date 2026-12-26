@@ -1,10 +1,34 @@
 # Roadmap
 
-## Implemented
+The detailed sequence, rationale and completion gates are in
+[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). Current source is Foundation
+0.2.0 / API 2. See [Testing](TESTING.md) for results by version and date.
 
-- Read-only Arch installed-package listing through the CLI and v1 API.
-- Read-only Arch update listing from existing cached repository data.
-- Full Arch upgrade preview resolved from cached package metadata.
+## Current development batch
+
+- Read-only installed inventory through typed API, engine, daemon and CLI, with
+  bounded pages, live-state offsets and explicit partial-provider failures.
+- Local pacman name/version identities with unknown origins preserved as null.
+- Explicit Flatpak system/user scope in configuration and returned identities;
+  local inventory works without a catalog remote, and catalogs stay opt-in.
+- Read-only Arch update listing and full-upgrade preview from cached repository
+  data. The preview reports upgrades, dependency additions, removals and
+  replacements without applying the plan.
+- Protocol 2 rejects protocol 1. Update the client and daemon together, then
+  explicitly restart the daemon. All daemon operations remain read-only.
+- Windows/Linux minimum/stable Rust and native Arch GitHub workflow authored;
+  hosted execution is pending a user-authorized push. See TESTING for local runs.
+- Signed synthetic user-scope HTTP catalog/cache passed through the real adapter
+  and client/daemon with the fixture server stopped. Custom XDG cache location
+  survives backend environment filtering. The separate 30 November run covered
+  system catalogs and a warmed Flathub cache.
+- Internal transaction review/state coordinator and durable Linux journal,
+  tested with simulated backends. Consent binds an exact plan revision; changed
+  plans need review and uncertain outcomes quarantine new execution. The daemon
+  has no writable operation. See [TRANSACTIONS.md](TRANSACTIONS.md).
+
+## Disposable VM experiments
+
 - A VM-only authorized-upgrade prototype passed an offline Arch QEMU test.
   It verifies scoped sudo, stale approvals and changed digests, external
   lock preservation, and recovery refusal after an interrupted commit.
@@ -13,12 +37,24 @@
   journal observations without changing the underlying files.
 - The VM helper streams versioned progress for approved upgrades. A completed
   commit reports `committed` after journal persistence and lock release. The
-  status command can confirm the outcome when the stream ends early.
+  status command reports lock and journal observations when the stream ends
+  early.
 - The VM-only `wafflectl vm-upgrade` command shows live progress and uses the
   transaction status report to explain an incomplete stream. Arch QEMU verifies
   a confirmed commit, stale approval after a previous commit, and recovery
-  reporting after the helper is interrupted.
+  reporting after the helper is interrupted. An older committed journal entry
+  cannot confirm that the current invocation succeeded.
+- The [QEMU cgroup v2 prototype](validation/backend-cgroup-2026-11-30.json)
+  stopped detached backend descendants and removed each command cgroup after
+  successful completion, timeout, output overflow and cancellation.
 
+These [guest fixtures](../validation/arch/README.md) use their own helpers or
+test binaries. The normal Arch package runs the read-only daemon.
+
+## Previously verified foundation (through 0.1.1)
+
+- Read-only Arch installed-package listing through the CLI and v1 API. API 2
+  replaces the original single, capped response with source-aware pages.
 - Seven small working crates: shared errors/version, strict configuration,
   structured logging, typed API, engine, client and daemon.
 - Read-only protocol and package adapter fixtures, bounded output and requests,
@@ -41,28 +77,36 @@
   notice collection. Archive and packaged-binary execution passed in Arch userspace.
 - Version 0.1.1 adds dedicated backend process groups and native tests proving
   timeout, output overflow and cancellation stop both leader and descendant.
-  Its release package passed 25 Rust tests; 18 current tooling safety tests pass
-  on Windows and Arch, and Windows passes 22 Rust tests.
-- The [QEMU cgroup v2 prototype](validation/backend-cgroup-2026-11-30.json)
-  stopped detached backend descendants and removed each command cgroup after
-  successful completion, timeout, output overflow, and cancellation.
+  Its release package passed 25 Rust tests. At that checkpoint 18 tooling
+  tests passed on Windows and Arch, and Windows passed 22 Rust tests.
 - The 0.1.0→0.1.1 Arch package lifecycle passed in an isolated QEMU TCG guest:
   no automatic service start/enable, actual user-manager reads, cross-user/root
   denial, pacman-lock preservation, explicit service lifecycle, reinstall,
   upgrade without automatic restart, and package removal. See
-  `docs/validation/system-vm-upgrade-2026-10-25.json`.
+  [the package lifecycle report](validation/system-vm-upgrade-2026-10-25.json).
 
 ## Partial / next
 
-1. Integrate delegated cgroup ownership with the packaged service and define
-   transaction ownership before enabling production mutations.
-2. Design/test a narrow privileged helper, OS authorization and consent binding,
+1. Validate the installed 0.1.1-to-0.2.0 upgrade separately from the synthetic
+   Arch upgrade. The [27 October attempt](SESSION_REPORT-2026-10-27-transactions.md)
+   stopped during provisioning at signature verification. Check [Testing](TESTING.md)
+   for subsequent runs. Repeat installed upgrade validation before releases.
+2. Extend catalog checks across user and system installations, with explicit
+   remote selection and no silent changes to remote configuration.
+3. Integrate delegated cgroup ownership with the packaged service and define
+   transaction ownership, interruption handling and recovery before enabling
+   production mutations.
+4. Implement a per-user Flatpak transaction adapter with atomic plan comparison,
+   verified results and reconciliation in a disposable VM. Only then expose
+   authenticated writable operations.
+5. Design and test a narrow privileged helper, OS authorization and consent binding,
    system-wide transaction coordination and verified install/remove semantics.
 
 ## Planned / deferred
 
-Production progress events, Store/Hub/Settings Qt clients, design
-tokens, local AI, tested release channels, Calamares branding, KDE/Wayland image,
+Production progress events, richer application metadata, Flatpak update
+discovery, Store/Hub/Settings Qt clients, design tokens, local AI, tested
+release channels, Calamares branding, KDE/Wayland image,
 GRUB boot, tested Btrfs recovery, reproducible images, ARM64 evaluation, optional
 advanced AUR handling and Snap evaluation. No production ISO precedes meaningful
 service/package tests. Upstream Arch rolling behavior is unchanged.

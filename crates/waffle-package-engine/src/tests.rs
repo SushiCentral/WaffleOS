@@ -4,7 +4,7 @@ use super::*;
 use crate::process::NativeRunner;
 use crate::process::{CommandRunner, ReadCommand};
 use std::{sync::Mutex, time::Duration};
-use waffle_system_api::packages::{MAX_PACKAGE_UPDATES, UpgradeReplacement};
+use waffle_system_api::packages::{MAX_PACKAGE_UPDATES, UpgradeRemoval, UpgradeReplacement};
 
 struct FixtureRunner {
     output: std::result::Result<String, ErrorCode>,
@@ -74,24 +74,32 @@ async fn recorded_pacman_7_1_output_is_accepted() -> Result<()> {
     Ok(())
 }
 
+fn installed_system(offset: u32) -> InstalledQuery {
+    InstalledQuery {
+        source: Some(PackageSource::System),
+        offset,
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn installed_pacman_fixture_is_sorted_and_uses_local_names() -> Result<()> {
     let runner = fixture(include_str!("../tests/fixtures/pacman-7.1.0-query.txt"));
     let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner.clone()))])?;
-    let inventory = engine.installed().await?;
+    let inventory = engine.installed(&installed_system(0)).await?;
     assert_eq!(
         inventory
             .packages
             .iter()
-            .map(|package| (package.name.as_str(), package.version.as_str()))
+            .map(|package| (package.name.as_str(), package.version.as_deref()))
             .collect::<Vec<_>>(),
         vec![
-            ("base", "3-2"),
-            ("bash", "5.3.20-1"),
-            ("linux", "6.12.4.arch1-1")
+            ("base", Some("3-2")),
+            ("bash", Some("5.3.20-1")),
+            ("linux", Some("6.12.4.arch1-1"))
         ]
     );
-    assert!(!inventory.truncated);
+    assert_eq!(inventory.next_offset, None);
     assert_eq!(
         runner
             .calls
@@ -102,7 +110,10 @@ async fn installed_pacman_fixture_is_sorted_and_uses_local_names() -> Result<()>
     );
     assert_eq!(
         ReadCommand::PacmanInstalled.invocation()?,
-        ("/usr/bin/pacman", vec!["-Q".into()])
+        (
+            "/usr/bin/pacman",
+            vec!["-Q".into(), "--color".into(), "never".into()]
+        )
     );
     Ok(())
 }
@@ -110,6 +121,9 @@ async fn installed_pacman_fixture_is_sorted_and_uses_local_names() -> Result<()>
 #[tokio::test]
 async fn installed_pacman_output_is_strict_and_capped() -> Result<()> {
     for output in [
+        "bash  5.3-1\n",
+        "bash\t5.3-1\n",
+        "bash 5.3-1\nbash 5.3-1\n",
         "not-a-row\n",
         "bash 5.3-1 extra\n",
         "../bash 5.3-1\n",
@@ -119,7 +133,11 @@ async fn installed_pacman_output_is_strict_and_capped() -> Result<()> {
     ] {
         let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(fixture(output)))])?;
         assert_eq!(
-            engine.installed().await.err().map(|error| error.code),
+            engine
+                .installed(&installed_system(0))
+                .await
+                .err()
+                .map(|error| error.code),
             Some(ErrorCode::BackendFailure),
             "unexpectedly accepted {output:?}"
         );
@@ -127,24 +145,36 @@ async fn installed_pacman_output_is_strict_and_capped() -> Result<()> {
 
     let runner = fixture("");
     let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner))])?;
-    assert!(engine.installed().await?.packages.is_empty());
+    assert!(
+        engine
+            .installed(&installed_system(0))
+            .await?
+            .packages
+            .is_empty()
+    );
 
     let mut output = String::new();
     for index in (0..1005).rev() {
         output.push_str(&format!("pkg{index:04} 1.0-1\n"));
     }
     let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(fixture(&output)))])?;
-    let inventory = engine.installed().await?;
-    assert_eq!(inventory.packages.len(), 1000);
-    assert!(inventory.truncated);
+    let inventory = engine.installed(&installed_system(0)).await?;
+    assert_eq!(inventory.total, 1005);
+    assert_eq!(inventory.packages.len(), 100);
+    assert_eq!(inventory.next_offset, Some(100));
     assert_eq!(
         inventory.packages.first().map(|p| p.name.as_str()),
         Some("pkg0000")
     );
     assert_eq!(
         inventory.packages.last().map(|p| p.name.as_str()),
-        Some("pkg0999")
+        Some("pkg0099")
     );
+    let last = engine.installed(&installed_system(1000)).await?;
+    assert_eq!(last.packages.len(), 5);
+    assert_eq!(last.packages[0].id, "pkg1000");
+    assert_eq!(last.packages[4].id, "pkg1004");
+    assert_eq!(last.next_offset, None);
     Ok(())
 }
 
@@ -152,17 +182,17 @@ async fn installed_pacman_output_is_strict_and_capped() -> Result<()> {
 async fn installed_output_accepts_arch_names_and_unicode_versions() -> Result<()> {
     let runner = fixture("_local 1.0-1\n+local 2.0-1\n@local 3.0-1+Δ\n");
     let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner))])?;
-    let inventory = engine.installed().await?;
+    let inventory = engine.installed(&installed_system(0)).await?;
     assert_eq!(
         inventory
             .packages
             .iter()
-            .map(|package| (package.name.as_str(), package.version.as_str()))
+            .map(|package| (package.name.as_str(), package.version.as_deref()))
             .collect::<Vec<_>>(),
         vec![
-            ("+local", "2.0-1"),
-            ("@local", "3.0-1+Δ"),
-            ("_local", "1.0-1")
+            ("+local", Some("2.0-1")),
+            ("@local", Some("3.0-1+Δ")),
+            ("_local", Some("1.0-1"))
         ]
     );
     Ok(())
@@ -279,7 +309,7 @@ async fn upgrade_preview_tsv_is_parsed_sorted_and_complete() -> Result<()> {
     );
     assert_eq!(
         preview.removals,
-        vec![InstalledPackage {
+        vec![UpgradeRemoval {
             name: "oldlib".into(),
             version: "1.0-1".into(),
         }]
@@ -576,7 +606,11 @@ async fn concurrent_queries_are_bounded_and_cancellation_releases_slot() -> Resu
         Some(ErrorCode::Busy)
     );
     assert_eq!(
-        engine.installed().await.err().map(|e| e.code),
+        engine
+            .installed(&InstalledQuery::default())
+            .await
+            .err()
+            .map(|error| error.code),
         Some(ErrorCode::Busy)
     );
     assert_eq!(

@@ -19,9 +19,12 @@ this slice.
 
 ## Initial scope
 
-Foundation implements a read-only client/service/package path. Install/remove are
-absent until OS authorization, user approval, transaction coordination and Arch
-tests exist. There is no privileged shell endpoint or arbitrary file-write API.
+Foundation 0.2.0 exposes read-only system and package information through API 2.
+Users can inspect installed packages, cached Arch updates and a proposed full
+upgrade. The separate [transaction library](TRANSACTIONS.md) and
+[guest experiments](../validation/arch/README.md) test how to handle approval
+and interruption. The daemon offers no install, remove, apply, privileged shell
+or arbitrary file-write operation.
 
 ## Deferred
 

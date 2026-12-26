@@ -3,10 +3,10 @@
 ```text
 waffle-client diagnostic CLI / future Qt clients
     -> waffle-client typed API
-    -> Linux per-user Unix socket (API v1)
+    -> Linux per-user Unix socket (API v2)
     -> waffled: kernel credentials, validation, typed read dispatch
     -> waffle-package-engine: one bounded read slot, providers
-    -> fixed /usr/bin/pacman or /usr/bin/flatpak argv invocation
+    -> pacman, Flatpak or the read-only libalpm preview helper
 ```
 
 This is an unprivileged development service. The future root system service and
@@ -22,13 +22,15 @@ by being unrepresentable in the operation enum; unknown operations are rejected.
 | waffle-logging | Explicit-level structured JSON stderr logging |
 | waffle-system-api | Wire types, package value types, validation, bounded framing |
 | waffle-package-engine | Provider boundary, read coordination, native adapters, injectable runners |
-| waffle-client | Typed authenticated Linux client plus diagnostic CLI |
+| waffle-client | Authenticated client, diagnostic CLI and a separate opt-in VM test CLI |
 | waffled | Dispatcher, bounded Linux listener, signal shutdown |
+| waffle-transactions | Internal typed plans, consent/state coordinator and durable Linux journal; simulated backend tests only |
 
 Package values live in the API crate so clients do not depend on process/provider
-implementation. There is no event bus, transaction framework, or empty future
-feature crate. Unit tests live with their crates; native integration tests live
-under the package-engine crate rather than a disconnected root tests directory.
+implementation. The transaction contract is a separate tested library with no
+daemon registration or native writable adapter; see [TRANSACTIONS.md](TRANSACTIONS.md).
+Unit tests live with their crates. Native integration tests live under the
+package-engine crate.
 
 ## Discovery and lifecycle
 
@@ -39,25 +41,28 @@ symlinks, binds a 0600 socket, and never replaces an existing path. It refuses
 root and set-ID execution. Both ends verify kernel peer credentials; the service
 accepts only its owner UID. No TCP or Windows fallback is provided.
 
-SIGINT/SIGTERM stop acceptance and cancel/drain connection tasks. Dropped native
-process futures use Tokio kill-on-drop. Normal exit removes only the same socket
+SIGINT/SIGTERM stop acceptance and cancel/drain connection tasks. A cancelled backend
+request kills its process group while the supervisor owns the leader. Tokio also
+kills the direct child on drop. Normal exit removes only the same socket
 inode/device that the service created. A crash can leave a stale socket; cleanup
 is deliberately manual after verifying the process has stopped. The private
 directory remains. See DEVELOPMENT for recovery instructions.
 
-## Wire protocol v1
+## Wire protocol v2
 
 UTF-8 JSON, one newline-terminated request and response per connection. Request
 limit: 16 KiB including newline. Response limit: 1 MiB including newline. No
 streaming, multiplexing, progress events, subscriptions, or unsolicited messages.
-Binary version `0.1.0` is separate from protocol version `1`.
+Binary version `0.2.0` is separate from protocol version `2`. Version 1 is
+rejected before dispatch. Update both client/daemon and explicitly restart an
+old user service when crossing this boundary; packages do not restart it for you.
 
 ```json
-{"version":1,"id":42,"operation":{"type":"search","query":{"query":"bash","source":"system"}}}
+{"version":2,"id":42,"operation":{"type":"search","query":{"query":"bash","source":"system"}}}
 ```
 
 Operations are `health`, `system_info`, `installed`, `updates`,
-`upgrade_preview`, `search`, and `metadata`. Metadata
+`upgrade_preview`, `search` and `metadata`. Metadata
 requires `source` and `id`. Search source may be `system`, `flatpak`, or null.
 Unknown envelope/operation fields are rejected. Version is checked before
 operation decoding; unsupported operations return `unsupported_operation`.
@@ -65,16 +70,17 @@ Malformed/invalid/unauthenticated frames have a null response ID. A successfully
 decoded request gets the original ID even if its backend fails.
 
 ```json
-{"version":1,"id":42,"outcome":{"status":"ok","data":{"type":"health","version":"0.1.0","mutations_enabled":false}}}
+{"version":2,"id":42,"outcome":{"status":"ok","data":{"type":"health","version":"0.2.0","mutations_enabled":false}}}
 ```
 
 ```json
-{"version":1,"id":null,"outcome":{"status":"error","error":{"code":"malformed_request","message":"The request must be a valid versioned JSON message."}}}
+{"version":2,"id":null,"outcome":{"status":"error","error":{"code":"malformed_request","message":"The request must be a valid versioned JSON message."}}}
 ```
 
 Stable error codes are `invalid_input`, `malformed_request`,
 `unsupported_version`, `unsupported_operation`, `unauthorized`,
-`backend_unavailable`, `backend_failure`, `timeout`, `not_found`, `busy`, and `io`.
+`backend_unavailable`, `backend_failure`, `resolution_failed`, `timeout`,
+`not_found`, `busy` and `io`.
 Clients should use codes, never parse summaries. A whole-connection deadline or
 connection-limit exhaustion can close the socket without a response; the client
 returns a bounded transport/timeout error. Protocol changes require a new version
@@ -82,11 +88,74 @@ when existing clients cannot safely decode them.
 
 ## Package reads
 
-`installed` takes no arguments and queries the local Arch database through
-`pacman -Q`. It returns installed names and versions in package-name order,
-up to 1,000 entries, with a `truncated` flag. It uses the same read gate as
-search and metadata. It works with the existing v1 envelope. Older daemons
-return `unsupported_operation` for the new request.
+All package operations share one read slot. A concurrent request gets `busy`
+immediately. Health and system information stay available. The internal
+transaction coordinator has its own local gate. Neither mechanism locks the
+system package database.
+
+The process runner limits stdout to 4 MiB for pacman and Flatpak and 1 MiB
+for the preview helper. Each backend may emit up to 64 KiB on stderr.
+Control characters in fields, invalid IDs, excessive lengths, malformed rows,
+non-UTF-8 output, timeouts and unexpected exits yield structured errors.
+The API never returns raw backend diagnostics.
+
+### Catalog search and metadata
+
+Pacman searches are literal text escaped for POSIX extended regex and passed
+after `--`. Metadata IDs include repository/name. Sync databases are read without
+refresh. Native adapters are enabled only when `/etc/os-release` identifies Arch.
+Search reports installed markers; metadata installation state is null. A pacman
+metadata exit failure is conservatively `backend_failure`, since exit 1 alone
+does not prove a missing package.
+
+Flatpak local inventory needs no remote. Catalog reads are disabled by default.
+A validated configured name selects one existing remote in `flatpak_scope`
+(`system` by default, or the daemon owner's `user` installation).
+`remote-ls --cached --app` supplies explicit full columns;
+search is filtered locally, metadata matches an exact application/arch/branch.
+Installation state is null. This is basic catalog metadata, not AppStream-rich
+details. Cached mode can be stale and may still access a remote; no promise of
+offline operation is made. Named alternate system installations are deferred.
+Every catalog candidate includes its explicit installation `scope`. Metadata
+selects the sole configured provider/remote/scope, not an arbitrary client path.
+
+Search returns at most 100 results in source, scope and ID order, with a
+`truncated` flag. A mixed-source search reports failures per source, even if
+every source fails; a selected-source search returns its failure directly.
+
+### Installed inventory
+
+```json
+{"version":2,"id":43,"operation":{"type":"installed","query":{"source":"system","offset":0,"limit":100}}}
+```
+
+The `query` object is required. An empty object selects both sources with
+offset 0 and limit 100. The allowed limit is 1 through 100, inclusive.
+`pacman -Q --color never` supplies local name/version pairs. Its installed
+IDs are package names (for example `bash`), not repository/name catalog IDs.
+Origin is null: the local database cannot reliably establish a repository.
+Installed versions can differ from versions in a current sync catalog.
+
+`flatpak --system|--user list --app --columns=...` lists all local applications
+in that scope, including ones whose recorded origin differs from the configured
+catalog remote. No remote/cache refresh is required. Runtimes are excluded.
+Flatpak IDs retain application/architecture/branch, and origin/version may be null
+if the local tool does not supply them.
+
+The `installed` response includes `packages`, `failures`, the requested `offset`,
+`next_offset` and `total` in `outcome.data.results`. Items sort by source, scope and
+ID before paging. Counts cover successful providers only. Failures remain
+explicit on every combined page.
+A selected-source failure fails the request. An offset past the end returns an
+empty page with no next offset. Each page re-queries live state; offsets do not
+promise snapshot consistency while another program changes installed packages.
+All responses retain the 1 MiB framing cap and subprocess output/time limits.
+
+### Arch updates and upgrade preview
+
+```json
+{"version":2,"id":44,"operation":{"type":"updates"}}
+```
 
 `updates` takes no arguments and uses `pacman -Qu` against the existing
 repository databases. It returns the installed and available versions for up
@@ -95,6 +164,10 @@ indicate whether pacman marks the update as ignored. The result
 reflects the local cache at query time and may be stale. Missing repository
 data produces an explicit error. The query neither refreshes databases nor
 plans or applies an upgrade.
+
+```json
+{"version":2,"id":45,"operation":{"type":"upgrade_preview"}}
+```
 
 `upgrade_preview` runs a separate ordinary-user libalpm helper within the
 same bounded process runner and read gate. It prepares a full system upgrade
@@ -107,6 +180,11 @@ decision or more than one provider could be chosen, it returns
 `resolution_failed`. File conflicts and other commit-time checks are outside
 this cached-metadata preview. The result is advisory, since the databases can
 change during or after the read.
+
+The daemon returns `results.packages` and `results.truncated` for `updates`.
+For `upgrade_preview`, it returns `preview.additions`, `preview.removals` and
+`preview.replacements`. Removals retain the installed name and version even
+though the inventory operation uses a richer, scoped identity.
 
 ## Authorized upgrade VM prototype
 
@@ -132,10 +210,10 @@ the guest and uses the helper's fixed sudo commands.
 The VM runner and recovery boundary are documented in
 [Arch validation](../validation/arch/README.md#authorized-upgrade-guest).
 
-The engine admits one package request at a time; conflicts return `busy` rather
-than building an unbounded queue. Health/system-info remain independent. This
-read gate is not a system-wide pacman transaction lock. There are no mutations
-and no transaction coordination claims.
+The VM's progress record version (1) belongs to the helper's own stream.
+It is independent of daemon API 2. The helper and `wafflectl` do not ship
+in the development package. They also operate independently of the
+`waffle-transactions` library.
 
 ## Backend cgroup prototype
 
@@ -152,35 +230,19 @@ actual source checksum. makepkg builds/tests the release binaries, collects
 target dependency and Rust standard-library notices, then stages binaries, docs
 and an opt-in user unit into its package root. Validation inspects the resulting
 archive and runs those packaged binaries directly in a temporary private runtime.
-No package installation or service enablement occurs. See packaging/README.md
-and ADR-0005. Offline unit verification does not establish manager startup or
-runtime enforcement of the unit restrictions.
+The build/staging workflow never installs a package or enables a host service.
+The 0.1.1 disposable VM exercised installation, upgrade, removal, user-manager
+lifecycle and cross-user/root refusal for that version. Each new version needs
+its own validation. See the [packaging guide](../packaging/README.md) and
+[ADR-0005](decisions/ADR-0005-staged-arch-packaging.md).
 
-Pacman searches are literal text escaped for POSIX extended regex and passed
-after `--`. Metadata IDs include repository/name. Sync databases are read without
-refresh. Native adapters are enabled only when `/etc/os-release` identifies Arch.
-Search reports installed markers; metadata installation state is null. A pacman
-metadata exit failure is conservatively `backend_failure`, since exit 1 alone
-does not prove a missing package.
+## Native evidence
 
-Flatpak is disabled by default. A validated configured name selects one existing
-default **system** remote. `remote-ls --cached --app` supplies explicit full columns;
-search is filtered locally, metadata matches an exact application/arch/branch.
-Installation state is null. This is basic catalog metadata, not AppStream-rich
-details. Cached mode can be stale and may still access a remote; no promise of
-offline operation is made. User remotes and alternate installations are deferred.
-
-At most 100 results are returned in deterministic source/ID order, with a
-`truncated` flag. A mixed-source search reports failures per source, even if
-every source fails; a selected-source search returns its failure directly.
-Control characters, invalid IDs, excessive field lengths, malformed tables,
-non-UTF-8 output, output over 4 MiB stdout/64 KiB stderr, unsuccessful exits and
-timeouts produce structured errors. Raw backend stderr never crosses the API.
-
-Backend contracts were checked against the [pacman manual](https://man.archlinux.org/man/pacman.8.en)
+The adapters follow the [pacman manual](https://man.archlinux.org/man/pacman.8.en)
 and [Flatpak command reference](https://docs.flatpak.org/en/latest/flatpak-command-reference.html).
-Pacman formatting, native process limits, Unix socket behavior and the actual
-client/daemon read path passed in the non-root Arch container on 21 October 2026.
-Native Flatpak 1.18.6 cached search and exact catalog metadata passed through
-the client and daemon against a signed synthetic system remote and the public
-Flathub catalog. See [Testing](TESTING.md) for the cache and outage results.
+Native Arch tests covered the pacman and socket paths on 21 October 2026, then
+the 0.1.1 package lifecycle on 25 October. The 27 October API 2 run used a signed
+user-scope Flatpak catalog with the loopback server stopped. Backend commands
+preserve `XDG_CACHE_HOME` so they see the same cache as the user. Separate
+30 November tests used Flatpak 1.18.6, a signed system-scope fixture and public
+Flathub. See [Testing](TESTING.md) for the versions and limitations of each run.

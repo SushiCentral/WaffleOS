@@ -1,27 +1,29 @@
 # Native Arch validation
 
-Status: native execution passed on 21 October 2026 as ordinary UID/GID 10001 in
-Arch userspace under Docker Desktop 4.96.0 / WSL2. The suite passed 23 Rust tests,
-five Python safety tests, real pacman integration and the real CLI/daemon smoke
-checks. See [evidence](../../docs/validation/arch-2026-10-21.json). This is a test
-environment, not an OS image or production packaging. The signed synthetic
-Flatpak cache path passed on 30 November 2026. See the [cache evidence](../../docs/validation/flatpak-cached-2026-11-30.json).
+Foundation 0.2.0 uses API 2. The ordinary-user suite exercises the client,
+daemon, installed inventory, cached updates and full-upgrade preview. Separate
+fixtures cover Flatpak catalogs, package builds and disposable QEMU guests.
+See [Testing](../../docs/TESTING.md) for dated results, including the
+[first native run](../../docs/validation/arch-2026-10-21.json) and
+[system cache test](../../docs/validation/flatpak-cached-2026-11-30.json).
 
 ## Existing Arch VM
 
-Use an ordinary user with stable Rust >=1.94, Cargo, rustfmt, Clippy, Python 3.10+
-and existing pacman sync databases. The runner installs nothing, starts no host
-services, never requests elevation and does not refresh databases:
+Use an ordinary user with stable Rust >=1.94, Cargo, rustfmt, Clippy, Python
+3.11+, a C17 compiler (`cc`), pacman including `pacman-conf` and libalpm headers,
+and existing sync databases. The runner installs nothing, starts no host
+services, never requests elevation and does not refresh databases.
 
 ```sh
 python scripts/validate_arch.py
 ```
 
-Optional Flatpak validation requires an already-configured default system remote
+Optional Flatpak catalog validation requires an already-configured selected-scope remote
 with useful cached catalog data. It never adds a remote:
 
 ```sh
 python scripts/validate_arch.py --flatpak-remote your-existing-remote
+python scripts/validate_arch.py --flatpak-scope user --flatpak-remote your-existing-user-remote
 ```
 
 Flatpak's cached mode can still access the selected remote. Reports are written
@@ -30,8 +32,36 @@ They contain versions, check outcomes and selected test package IDs rather than
 raw command output, hostnames, usernames or the environment. Output from Cargo
 is visible while checks run. A failed run records a failure report after preflight;
 an unsupported host fails before creating reports or launching any process.
+When Flatpak is installed, local installed-inventory checks run for both scopes
+without adding a remote or installing an application.
 
-### Public Flatpak catalog
+## Signed user-scope Flatpak cache fixture
+
+`scripts/validate_flatpak_fixture.py` refuses non-Linux, root, missing explicit
+container consent and a mounted Docker socket. It uses a private temporary
+per-user installation, custom HOME/XDG directories and an ephemeral signing key.
+A loopback-only server exposes just the signed synthetic repository. The fixture
+warms the catalog, stops the server, then checks cached CLI, real adapter and
+client/daemon reads. It installs no app/runtime and never configures host remotes.
+Only its sanitized `validation.json` is evidence; never copy its private key/cache
+directories into version control or a release. A passing fixture establishes
+this populated user-scope cache behavior, not universal offline/public support.
+
+After authorization for disposable image dependencies, build the standard image
+below, then the optional fixture image:
+
+```text
+docker build --file validation/arch/Dockerfile --tag waffle-arch-validation:local .
+docker build --file validation/arch/Dockerfile.flatpak --tag waffle-arch-flatpak-validation:local .
+docker run --name waffle-flatpak-validation --network=none --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2 --env CARGO_NET_OFFLINE=true --env WAFFLE_DISPOSABLE_FLATPAK_TESTS=1 waffle-arch-flatpak-validation:local
+```
+
+The optional build installs prerequisites and fetches locked crates only inside
+the image, before execution without external networking. Its default command
+runs the native suite then the signed fixture. Use a new container name for
+each run. GitHub checks use this same Docker workflow, without host/socket mounts.
+
+## Public system Flatpak catalog
 
 In a disposable Arch container, confirm that the selected remote is already
 configured as a system remote. For the Flathub check, warm its catalog and run
@@ -48,18 +78,25 @@ disconnect the disposable container and repeat the warmed lookup. The
 [Flathub evidence](../../docs/validation/flathub-catalog-2026-11-30.json) records
 the native and CLI outcomes, catalog hashes, and remote configuration checks.
 
-### Signed Flatpak cache fixture
+## Signed system-scope Flatpak cache fixture
 
-Use a disposable Arch container with Flatpak, GnuPG, and the locked Cargo
-dependencies already cached. Start it with Docker's `--network none`, without
-host mounts, and set `WAFFLE_DISPOSABLE_SYSTEM_TESTS=1` for the fixture setup.
-Run the fixture setup as container root, then run native validation as UID 10001.
+Use a separate disposable Arch container with Flatpak, GnuPG and the locked
+Cargo dependencies already cached. After building the Flatpak image above,
+start an isolated shell in a fresh container. This fixture configures a
+synthetic system remote inside the container only.
+
+```text
+docker run --name waffle-flatpak-system --network=none --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 -it waffle-arch-flatpak-validation:local bash
+```
+
+Run the following commands in that shell. Setup needs container root. Validation
+runs as ordinary UID 10001.
 
 ```sh
 install -d -m 0755 -o 0 -g 0 .local
 install -d -m 0700 -o 10001 -g 10001 .local/validation
 python scripts/prepare_flatpak_test.py --http-cache
-runuser -u waffle -- env CARGO_NET_OFFLINE=true python scripts/validate_arch.py --flatpak-remote waffle-test-http
+runuser -u waffle -- env -u XDG_CACHE_HOME CARGO_NET_OFFLINE=true python scripts/validate_arch.py --flatpak-scope system --flatpak-remote waffle-test-http
 ```
 
 Setup serves only the signed synthetic repository on container loopback. It
@@ -99,9 +136,10 @@ includes Cargo, rustfmt and Clippy.
 ## Checks
 
 1. Formatting, all-target Clippy, locked build and the workspace suite.
-2. Opt-in real pacman search, metadata and installed-package listing, plus optional Flatpak integration.
+2. Real pacman search, metadata and installed pages, local Flatpak inventory
+   when the tool exists, plus optional scoped catalog integration.
 3. Actual diagnostic CLI -> kernel-authenticated daemon -> native backend,
-   including comparisons of installed packages, cached updates, and upgrade
+   including comparisons of installed packages, cached updates and upgrade
    preview additions against pacman. Local and sync database bytes are checked
    before and after the preview.
 4. Socket/directory ownership and permissions, malformed/version/unsupported
@@ -121,7 +159,7 @@ python -m unittest discover -s scripts/tests -v
 Those tests check refusal before side effects and bounded child cleanup. They do
 not substitute for native execution. Container success will still not validate
 VM boot, systemd user sessions, different-user authorization, installer behavior,
-updates, Btrfs or recovery. Those remain VM milestones.
+actual upgrade execution, Btrfs or recovery.
 
 ## Development package validation
 
@@ -139,6 +177,36 @@ PKGBUILD, `.SRCINFO`, manifest and validation report under the container's
 `.local/arch-package/<UTC timestamp>/`. Retain/copy the exact artifact directory
 printed by the run; do not copy the source/build target tree unnecessarily.
 See [packaging](../../packaging/README.md) for scope and VM install/removal steps.
+
+## Installed package and API upgrade guest
+
+This guest tests the development package itself. Use reviewed archives of
+0.1.1 and 0.2.0, verifying their checksums against the corresponding build
+reports. In the example below, put copies under the ignored directory
+`.local/vm-inputs/` with the displayed filenames. The image build uses the
+native validation image. Container root prepares the guest from signed Arch
+packages. QEMU runs as UID 10001 with no network device, host disk or shared
+workspace.
+
+```text
+docker build --file validation/arch/Dockerfile.system-tests --build-arg BASE_IMAGE=waffle-arch-validation:local --tag waffle-arch-system:local .
+docker create --name waffle-api-upgrade --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=4g --cpus=2 waffle-arch-system:local python scripts/validate_system.py --package /tmp/previous.pkg.tar.zst --upgrade /tmp/current.pkg.tar.zst
+docker cp .local/vm-inputs/waffle-foundation-0.1.1-1-x86_64.pkg.tar.zst waffle-api-upgrade:/tmp/previous.pkg.tar.zst
+docker cp .local/vm-inputs/waffle-foundation-0.2.0-1-x86_64.pkg.tar.zst waffle-api-upgrade:/tmp/current.pkg.tar.zst
+docker start --attach waffle-api-upgrade
+```
+
+The guest checks installation, service lifecycle, other-user and root refusal,
+external lock preservation, reinstall, upgrade and removal. It saves the old
+client to verify that the previous daemon keeps running until an explicit
+restart. API 2 clients must fail against API 1 before the restart. Afterward
+the new pair must return installed inventory and the old client must fail.
+For a single-version package test, omit `--upgrade` and provide only the
+archive specified by `--package`.
+
+Use fresh container names and inspect the reported `validation.json` and
+`serial.log`. A provisioning failure before boot leaves the guest checks
+unexecuted. Keep package signature verification enabled.
 
 ## Backend cgroup guest
 
@@ -229,6 +297,7 @@ set -o pipefail
 
 Keep a reader attached to the stdout pipe when the helper starts. Read the
 stream as newline-delimited JSON. Each record has `version: 1` and one `event`.
+This stream has its own schema version independent of the daemon's API 2.
 A successful apply can emit
 `commit_started`, `applying`, and `committed`, in that order. A commit
 failure can end with `recovery_required`. Denied, stale, or busy requests

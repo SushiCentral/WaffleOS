@@ -15,15 +15,15 @@ lines; other package fields are omitted. Both describe repository version
 5.3.20-1. This snapshot validates parser formatting independently of whatever
 package versions exist on future test machines.
 
-These are selected upstream catalog fields, not a claim that all pacman versions,
-repositories or localized formats have been tested. Flatpak fixtures remain
-synthetic until an existing remote is explicitly selected for native validation.
+These fixtures cover selected upstream fields in one pacman version, repository
+and locale.
 
 `pacman-7.1.0-query.txt` is a small synthetic `pacman -Q` listing used to verify
-the local name/version parser, deterministic ordering and response cap.
+the local name/version parser and deterministic inventory ordering.
 
 `pacman-7.1.0-updates.txt` is a synthetic `pacman -Qu` listing used to verify
 the cached update parser, including pacman's optional `[ignored]` marker.
+
 # Flatpak 1.18.4 local fixture — 25 October 2026
 
 `flatpak-1.18.4-local.txt` records actual tab-separated output from the real
@@ -32,5 +32,11 @@ container. The application was exported only for this test; no app/runtime was
 installed. Empty summary/version fields are real output, not missing columns.
 The parser regression passes. This file remote did not populate the summary
 cache required by `--cached`, so the opt-in native cached-catalog integration
-failed. Public/HTTP catalog integration remains unverified; see the retained
-fixture and failed-run reports in `docs/validation/`.
+failed. See the [file fixture](../../../../docs/validation/flatpak-local-fixture-2026-10-25.json)
+and [failed cached run](../../../../docs/validation/flatpak-cached-failed-2026-10-25.json).
+
+Later HTTP fixtures warmed the cache successfully for
+[user](../../../../docs/validation/flatpak-cache-0.2.0-2026-10-27.json) and
+[system](../../../../docs/validation/flatpak-cached-2026-11-30.json) remotes.
+The [public Flathub run](../../../../docs/validation/flathub-catalog-2026-11-30.json)
+also exercised a warmed cache after network disconnection.

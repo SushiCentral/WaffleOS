@@ -15,6 +15,41 @@ spec.loader.exec_module(validation)
 
 
 class SystemRunnerSafetyTests(unittest.TestCase):
+    @staticmethod
+    def health(api, version):
+        return SimpleNamespace(returncode=0, stdout=json.dumps({
+            "version": api, "outcome": {"status": "ok", "data": {"version": version}},
+        }))
+
+    def test_same_api_upgrade_does_not_require_new_client_refusal(self):
+        old = self.health(1, "0.1.0")
+        new = self.health(1, "0.1.1")
+        with patch.object(validation, "user_command", side_effect=[old, new]), patch.object(
+            validation, "wire_health"
+        ), patch.object(validation, "unit") as restart, patch.object(validation, "wait_service"):
+            report = validation.verify_upgrade_restart(Path("old"), "0.1.0", 1, "hash", {})
+        restart.assert_called_once_with("restart", "waffled.service")
+        self.assertFalse(report["cross_version_refusal_tested"])
+        self.assertEqual(report["api_after"], 1)
+
+    def test_api_upgrade_requires_refusals_and_checks_paged_inventory(self):
+        refused = {"outcome": {"error": {"code": "unsupported_version"}}}
+        accepted = {"outcome": {"status": "ok"}}
+        failed = SimpleNamespace(returncode=1)
+        new = self.health(2, "0.2.0")
+        inventory = {"results": {"total": 103, "packages": [{}] * 100, "failures": []}}
+        observed = {}
+        with patch.object(validation, "user_command", side_effect=[failed, new, failed]), patch.object(
+            validation, "wire_health", side_effect=[refused, accepted, refused],
+        ) as probe, patch.object(validation, "unit"), patch.object(
+            validation, "wait_service"
+        ), patch.object(validation, "user_cli", return_value=inventory) as read:
+            report = validation.verify_upgrade_restart(Path("old"), "0.1.1", 1, "hash", observed)
+        self.assertEqual([entry.args[0] for entry in probe.call_args_list], [2, 2, 1])
+        read.assert_called_once_with("installed", "system")
+        self.assertTrue(report["cross_version_refusal_tested"])
+        self.assertEqual(observed["upgraded_installed_inventory"]["page_size"], 100)
+
     def test_guest_host_refusal_has_no_cleanup_or_process_side_effects(self):
         with patch.object(validation.sys, "platform", "win32"), patch.object(validation.subprocess, "run") as execute:
             with self.assertRaises(validation.native.ValidationError):
@@ -30,7 +65,7 @@ class SystemRunnerSafetyTests(unittest.TestCase):
     def test_host_provisioning_refused_before_any_command(self):
         with patch.object(validation.sys, "platform", "win32"), patch.object(validation.subprocess, "run") as execute:
             with self.assertRaises(validation.native.ValidationError):
-                validation.require_container()
+                validation.outer(Path("untrusted.pkg.tar.zst"))
             execute.assert_not_called()
 
     def test_authorized_upgrade_requires_separate_guest_marker(self):

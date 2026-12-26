@@ -2,33 +2,53 @@
 use crate::{
     MAX_UPGRADE_PREVIEW_ITEMS, Provider, Task, backend_failure,
     process::{CommandRunner, ReadCommand},
-    validate_candidate,
+    unavailable, validate_candidate, validate_installed,
 };
 use std::sync::Arc;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{
-    InstalledPackage, PackageCandidate, PackageSource, PackageUpdate, UpgradeAddition,
-    UpgradePreview, UpgradeReplacement, validate_id,
+    InstallationScope, InstalledPackage, PackageCandidate, PackageSource, PackageUpdate,
+    UpgradeAddition, UpgradePreview, UpgradeRemoval, UpgradeReplacement, validate_id,
 };
 
 /// Native read-only provider, with an injectable command boundary.
 pub struct NativeProvider {
     source: PackageSource,
     remote: Option<String>,
+    scope: InstallationScope,
     runner: Arc<dyn CommandRunner>,
 }
 
 impl NativeProvider {
+    /// Enumerate a local Flatpak installation without requiring a catalog remote.
+    /// Search/metadata remain unavailable until a remote is explicitly selected.
+    pub fn flatpak_inventory(scope: InstallationScope, runner: Arc<dyn CommandRunner>) -> Self {
+        Self {
+            source: PackageSource::Flatpak,
+            remote: None,
+            scope,
+            runner,
+        }
+    }
     /// Pacman adapter for current configured repositories, without refresh or mutation.
     pub fn pacman(runner: Arc<dyn CommandRunner>) -> Self {
         Self {
             source: PackageSource::System,
             remote: None,
+            scope: InstallationScope::System,
             runner,
         }
     }
     /// Flatpak adapter for an existing system remote; never adds/enables remotes.
     pub fn flatpak(remote: String, runner: Arc<dyn CommandRunner>) -> Result<Self> {
+        Self::flatpak_scoped(remote, InstallationScope::System, runner)
+    }
+    /// Flatpak adapter for one explicit installation scope and an existing remote.
+    pub fn flatpak_scoped(
+        remote: String,
+        scope: InstallationScope,
+        runner: Arc<dyn CommandRunner>,
+    ) -> Result<Self> {
         if !waffle_config::valid_remote(&remote) {
             return Err(WaffleError::new(
                 ErrorCode::InvalidInput,
@@ -38,18 +58,20 @@ impl NativeProvider {
         Ok(Self {
             source: PackageSource::Flatpak,
             remote: Some(remote),
+            scope,
             runner,
         })
     }
     async fn catalog(&self) -> Result<Vec<PackageCandidate>> {
-        let remote = self.remote.as_ref().ok_or_else(backend_failure)?;
+        let remote = self.remote.as_ref().ok_or_else(unavailable)?;
         let output = self
             .runner
             .run(ReadCommand::FlatpakCatalog {
                 remote: remote.clone(),
+                scope: self.scope,
             })
             .await?;
-        parse_flatpak(&output, remote)
+        parse_flatpak(&output, remote, self.scope)
     }
 }
 
@@ -117,11 +139,18 @@ impl Provider for NativeProvider {
     }
     fn installed(&self) -> Task<'_, Vec<InstalledPackage>> {
         Box::pin(async move {
-            if self.source != PackageSource::System {
-                return Err(crate::unavailable());
+            match self.source {
+                PackageSource::System => {
+                    parse_pacman_installed(&self.runner.run(ReadCommand::PacmanInstalled).await?)
+                }
+                PackageSource::Flatpak => parse_flatpak_installed(
+                    &self
+                        .runner
+                        .run(ReadCommand::FlatpakInstalled { scope: self.scope })
+                        .await?,
+                    self.scope,
+                ),
             }
-            let output = self.runner.run(ReadCommand::PacmanInstalled).await?;
-            parse_pacman_installed(&output)
         })
     }
     fn updates(&self) -> Task<'_, Vec<PackageUpdate>> {
@@ -171,7 +200,7 @@ fn parse_upgrade_preview(output: &str) -> Result<UpgradePreview> {
                     repository: (*repository).into(),
                 });
             }
-            ["remove", name, version] => preview.removals.push(InstalledPackage {
+            ["remove", name, version] => preview.removals.push(UpgradeRemoval {
                 name: (*name).into(),
                 version: (*version).into(),
             }),
@@ -185,21 +214,6 @@ fn parse_upgrade_preview(output: &str) -> Result<UpgradePreview> {
         }
     }
     Ok(preview)
-}
-
-fn parse_pacman_installed(output: &str) -> Result<Vec<InstalledPackage>> {
-    let mut result = Vec::new();
-    for line in output.lines() {
-        let (name, version) = line.split_once(' ').ok_or_else(backend_failure)?;
-        if name.is_empty() || version.is_empty() || version.contains(' ') {
-            return Err(backend_failure());
-        }
-        result.push(InstalledPackage {
-            name: name.into(),
-            version: version.into(),
-        });
-    }
-    Ok(result)
 }
 
 fn parse_pacman_updates(output: &str) -> Result<Vec<PackageUpdate>> {
@@ -250,6 +264,7 @@ fn parse_pacman_search(output: &str) -> Result<Vec<PackageCandidate>> {
             name: name.into(),
             summary,
             source: PackageSource::System,
+            scope: InstallationScope::System,
             version: Some(version.into()),
             installed: Some(header.contains("[installed")),
             origin: origin.into(),
@@ -275,6 +290,7 @@ fn parse_pacman_metadata(output: &str, expected: &str) -> Result<PackageCandidat
         name: name.into(),
         summary: fields.get("Description").map(|s| (*s).into()),
         source: PackageSource::System,
+        scope: InstallationScope::System,
         version: Some(version.into()),
         installed: None,
         origin: origin.into(),
@@ -286,7 +302,11 @@ fn parse_pacman_metadata(output: &str, expected: &str) -> Result<PackageCandidat
     Ok(candidate)
 }
 
-fn parse_flatpak(output: &str, remote: &str) -> Result<Vec<PackageCandidate>> {
+fn parse_flatpak(
+    output: &str,
+    remote: &str,
+    scope: InstallationScope,
+) -> Result<Vec<PackageCandidate>> {
     let mut result = Vec::new();
     for line in output.lines().filter(|line| !line.is_empty()) {
         let columns: Vec<_> = line.split('\t').collect();
@@ -303,12 +323,60 @@ fn parse_flatpak(output: &str, remote: &str) -> Result<Vec<PackageCandidate>> {
             .into(),
             summary: (!columns[2].is_empty()).then(|| columns[2].into()),
             source: PackageSource::Flatpak,
+            scope,
             version: (!columns[3].is_empty()).then(|| columns[3].into()),
             installed: None,
             origin: remote.into(),
         };
         validate_candidate(&candidate, PackageSource::Flatpak)?;
         result.push(candidate);
+    }
+    Ok(result)
+}
+
+fn parse_pacman_installed(output: &str) -> Result<Vec<InstalledPackage>> {
+    let mut result = Vec::new();
+    for line in output.lines() {
+        let (name, version) = line.split_once(' ').ok_or_else(backend_failure)?;
+        let package = InstalledPackage {
+            id: name.into(),
+            name: name.into(),
+            version: Some(version.into()),
+            source: PackageSource::System,
+            scope: InstallationScope::System,
+            origin: None,
+        };
+        validate_installed(&package, PackageSource::System)?;
+        result.push(package);
+    }
+    Ok(result)
+}
+
+fn parse_flatpak_installed(
+    output: &str,
+    scope: InstallationScope,
+) -> Result<Vec<InstalledPackage>> {
+    let mut result = Vec::new();
+    for line in output.lines() {
+        let columns: Vec<_> = line.split('\t').collect();
+        if columns.len() != 6 {
+            return Err(backend_failure());
+        }
+        let package = InstalledPackage {
+            id: format!("{}/{}/{}", columns[0], columns[3], columns[4]),
+            name: if columns[1].is_empty() {
+                columns[0]
+            } else {
+                columns[1]
+            }
+            .into(),
+            version: (!columns[2].is_empty()).then(|| columns[2].into()),
+            source: PackageSource::Flatpak,
+            scope,
+            origin: (!columns[5].is_empty()).then(|| columns[5].into()),
+        };
+        validate_installed(&package, PackageSource::Flatpak)?;
+        result.push(package);
     }
     Ok(result)
 }

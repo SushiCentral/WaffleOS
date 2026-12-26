@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "status": "failed",
+  "stage": "container_arch_root_provisioning",
+  "guest_booted": false,
+  "upgrade_executed": false,
+  "intended_upgrade": {
+    "from": "0.1.1",
+    "to": "0.2.0",
+    "from_package_sha256": "c97b1fb30c5178079689552c8ef7253d553dead50fd84c890048bb3a289bba65",
+    "to_package_sha256": "5de39073b8b74a01b4dbb9b7c984481c3fe55bb08bbbeadb13d36b892c4993fb"
+  },
+  "observations": {
+    "error": "pacman bootstrap reported GPGME Inappropriate ioctl for device and missing required package signatures; no guest packages were installed.",
+    "signature_policy_weakened": false,
+    "container_keyring_initialized_and_populated": true,
+    "direct_kernel_gnupg_verification": "passed using the repository-supplied signature and trusted image keyring",
+    "isolated_pacman_cached_kernel_verification": "passed under required signature policy; diagnostic database-only reinstall inside a disposable container",
+    "preloaded_repository_signature_cache_bootstrap": "failed at required verification",
+    "separate_download_phase_bootstrap": "failed at required verification in the download phase; install phase did not run",
+    "fresh_vm_validation_report": "not produced"
+  },
+  "limitations": [
+    "This is a failed provisioning record, not a VM upgrade, security or recovery pass.",
+    "The underlying pacman/GPGME provisioning failure remains unresolved; standalone verification does not establish a successful bootstrap.",
+    "No host package, boot setting, disk or service was modified by these attempts. Disposable containers and local evidence were retained."
+  ]
+}

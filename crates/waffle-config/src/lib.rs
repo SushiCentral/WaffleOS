@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path};
 use waffle_core::{ErrorCode, Result, WaffleError};
+use waffle_system_api::packages::InstallationScope;
 
 /// Structured logging verbosity, with no arbitrary filter directives.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -33,8 +34,10 @@ pub struct Config {
     pub request_timeout_ms: u64,
     /// Accepted concurrent connections, 1..=32; default 8.
     pub max_connections: usize,
-    /// Explicit, existing system Flatpak remote; none disables this provider.
+    /// Existing Flatpak remote in flatpak_scope; none disables catalog reads only.
     pub flatpak_remote: Option<String>,
+    /// Flatpak installation namespace; system by default for existing configs.
+    pub flatpak_scope: InstallationScope,
 }
 
 impl Default for Config {
@@ -45,6 +48,7 @@ impl Default for Config {
             request_timeout_ms: 15000,
             max_connections: 8,
             flatpak_remote: None,
+            flatpak_scope: InstallationScope::System,
         }
     }
 }
@@ -116,6 +120,11 @@ mod tests {
             LogLevel::Debug
         );
         assert!(Config::default().flatpak_remote.is_none());
+        assert_eq!(Config::parse("")?.flatpak_scope, InstallationScope::System);
+        assert_eq!(
+            Config::parse("flatpak_scope = 'user'")?.flatpak_scope,
+            InstallationScope::User
+        );
         Ok(())
     }
     #[test]
@@ -128,6 +137,8 @@ mod tests {
             "log_level = 'secret'",
             "flatpak_remote = '--evil'",
             "flatpak_remote = '/tmp/repo'",
+            "flatpak_scope = 'all'",
+            "flatpak_scope = '--system'",
             "not toml",
         ] {
             let error = Config::parse(text).err();

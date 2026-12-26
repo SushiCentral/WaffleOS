@@ -12,6 +12,50 @@ spec.loader.exec_module(validation)
 
 
 class RunnerSafetyTests(unittest.TestCase):
+    def test_all_inventory_pages_match_pacman_and_report_installed_versions(self):
+        names = [f"package-{index:04d}" for index in range(1001)]
+        rows = "".join(f"{name} 1.0-1\n" for name in reversed(names)).encode()
+        pages = []
+        for offset in range(0, len(names), 100):
+            end = offset + 100
+            packages = [
+                {"name": name, "id": name, "source": "system",
+                 "scope": "system", "origin": None, "version": "1.0-1"}
+                for name in names[offset:end]
+            ]
+            pages.append({"type": "installed", "results": {
+                "offset": offset, "total": len(names), "failures": [],
+                "next_offset": end if end < len(names) else None, "packages": packages,
+            }})
+        with patch.object(validation.subprocess, "run", return_value=Mock(
+            returncode=0, stdout=rows, stderr=b"",
+        )), patch.object(validation, "cli", side_effect=pages) as read:
+            versions = validation.pacman_inventory(Path("client"), {})
+        self.assertEqual(versions, dict.fromkeys(names, "1.0-1"))
+        self.assertEqual(read.call_count, 11)
+        self.assertEqual(read.call_args.args[2:], ("installed", "system", "1000"))
+
+    def test_inventory_rejects_repeated_page_or_invented_repository(self):
+        pacman = Mock(returncode=0, stdout=b"bash 1\n", stderr=b"")
+        package = {"name": "bash", "id": "bash", "version": "1",
+                   "scope": "system", "origin": None, "source": "system"}
+        page = {"packages": [package], "offset": 0, "total": 1, "failures": [], "next_offset": None}
+        for change in ({"next_offset": 0}, {"packages": [{**package, "origin": "core"}]}):
+            response = {"type": "installed", "results": {**page, **change}}
+            with patch.object(validation.subprocess, "run", return_value=pacman), patch.object(
+                validation, "cli", return_value=response,
+            ), self.assertRaisesRegex(validation.ValidationError, "page differs"):
+                validation.pacman_inventory(Path("client"), {})
+
+    def test_typed_client_rejects_api_one_and_accepts_api_two_errors(self):
+        result = Mock(returncode=1, stdout=b'{"version":2,"outcome":{"status":"error","error":{"code":"busy"}}}', stderr=b"busy")
+        with patch.object(validation.subprocess, "run", return_value=result):
+            response = validation.cli_response(Path("client"), {}, "upgrade-preview")
+            self.assertEqual(response["outcome"]["error"]["code"], "busy")
+            result.stdout = result.stdout.replace(b'"version":2', b'"version":1')
+            with self.assertRaisesRegex(validation.ValidationError, "invalid response"):
+                validation.cli_response(Path("client"), {}, "upgrade-preview")
+
     def test_pacman_updates_match_sorted_positive_fixture(self):
         pacman = Mock(
             returncode=0,
@@ -67,6 +111,12 @@ class RunnerSafetyTests(unittest.TestCase):
         }
 
         validation.compare_updates(response, expected)
+
+    def test_invalid_scope_is_refused_before_tools(self):
+        with patch.object(validation.sys, "platform", "linux"), patch.object(validation.os, "geteuid", return_value=10001, create=True), patch.object(validation.os, "getuid", return_value=10001, create=True), patch.object(validation.os, "getegid", return_value=10001, create=True), patch.object(validation.os, "getgid", return_value=10001, create=True), patch.object(validation.subprocess, "run") as execute:
+            with self.assertRaisesRegex(validation.ValidationError, "scope"):
+                validation.preflight(None, "other")
+            execute.assert_not_called()
 
     def test_non_linux_preflight_has_no_process_or_evidence_side_effects(self):
         with patch.object(validation.sys, "platform", "win32"), patch.object(validation.subprocess, "run") as execute, patch.object(validation.Path, "mkdir") as create:

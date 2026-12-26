@@ -50,7 +50,6 @@ async fn read_only_vertical_slice_over_framed_transport()
     for operation in [
         Operation::Health {},
         Operation::SystemInfo {},
-        Operation::Installed {},
         Operation::Updates {},
         Operation::UpgradePreview {},
         Operation::Search {
@@ -62,6 +61,12 @@ async fn read_only_vertical_slice_over_framed_transport()
         Operation::Metadata {
             source: PackageSource::System,
             id: "core/bash".into(),
+        },
+        Operation::Installed {
+            query: waffle_system_api::packages::InstalledQuery {
+                source: Some(PackageSource::System),
+                ..Default::default()
+            },
         },
     ] {
         let service = service()?;
@@ -85,12 +90,6 @@ async fn read_only_vertical_slice_over_framed_transport()
             return Err("Unexpected service failure".into());
         };
         match (operation, data) {
-            (Operation::Installed {}, Data::Installed { results }) => {
-                assert!(!results.truncated);
-                assert_eq!(results.packages.len(), 2);
-                assert_eq!(results.packages[0].name, "bash");
-                assert_eq!(results.packages[0].version, "5.3-1");
-            }
             (Operation::Updates {}, Data::Updates { results }) => {
                 assert_eq!(results.packages.len(), 1);
                 assert_eq!(results.packages[0].name, "bash");
@@ -114,6 +113,16 @@ async fn read_only_vertical_slice_over_framed_transport()
             }
             (Operation::Metadata { .. }, Data::Metadata { package }) => {
                 assert_eq!(package.name, "bash")
+            }
+            (Operation::Installed { .. }, Data::Installed { results }) => {
+                assert_eq!(results.packages[0].id, "bash");
+                assert_eq!(results.packages[0].origin, None);
+                assert_eq!(results.total, 2);
+                assert_eq!(results.packages.len(), 2);
+                assert_eq!(results.packages[0].name, "bash");
+                assert_eq!(results.packages[0].version.as_deref(), Some("5.3-1"));
+                assert_eq!(results.next_offset, None);
+                assert!(results.failures.is_empty());
             }
             (
                 Operation::Health {},
@@ -156,9 +165,9 @@ async fn malformed_oversized_and_unavailable_requests_are_structured()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let service = service()?;
     for frame in [b"not-json".to_vec(), vec![b'x'; MAX_REQUEST_BYTES + 1],
-        br#"{"version":1,"id":1,"operation":{"type":"install"}}"#.to_vec(),
+        br#"{"version":2,"id":1,"operation":{"type":"install"}}"#.to_vec(),
         br#"{"version":99,"id":1,"operation":{"type":"health"}}"#.to_vec(),
-        br#"{"version":1,"id":1,"operation":{"type":"metadata","source":"flatpak","id":"org.test.App/x86_64/stable"}}"#.to_vec()] {
+        br#"{"version":2,"id":1,"operation":{"type":"metadata","source":"flatpak","id":"org.test.App/x86_64/stable"}}"#.to_vec()] {
         assert!(matches!(service.handle(&frame, Some(1000)).await.outcome, Outcome::Error { .. }));
     }
     let (mut client, server) = tokio::io::duplex(65536);

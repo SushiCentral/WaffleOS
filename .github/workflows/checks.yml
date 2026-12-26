@@ -1,0 +1,61 @@
+name: Foundation checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    name: ${{ matrix.os }} / Rust ${{ matrix.rust }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        rust: ['1.94.1', stable]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install selected Rust toolchain
+        run: rustup toolchain install ${{ matrix.rust }} --profile minimal --component rustfmt --component clippy
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --features waffle-client/vm-upgrade-cli --locked -- -D warnings
+      - name: Rust tests
+        run: cargo test --workspace --features waffle-client/vm-upgrade-cli --locked
+      - name: Build
+        run: cargo build --workspace --locked
+      - name: Tooling safety tests
+        run: python -m unittest discover -s scripts/tests -v
+
+  arch:
+    name: Native Arch reads, lifecycle and Flatpak cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build disposable Arch validation environment
+        run: |
+          docker build --file validation/arch/Dockerfile --tag waffle-arch-validation:local .
+          docker build --file validation/arch/Dockerfile.flatpak --tag waffle-arch-flatpak-validation:local .
+      - name: Native checks with no external network, host mounts or published ports
+        run: >-
+          docker run --name waffle-ci-arch --network=none --cap-drop=ALL
+          --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2
+          --env CARGO_NET_OFFLINE=true --env WAFFLE_DISPOSABLE_FLATPAK_TESTS=1
+          waffle-arch-flatpak-validation:local

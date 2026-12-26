@@ -138,6 +138,19 @@ def user_cli(*args: str) -> dict:
     return response["outcome"]["data"]
 
 
+def wire_health(version: int) -> dict:
+    """Probe protocol refusal independently of the matching client's decoder."""
+    probe = """import json, socket, sys
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(20)
+    connection.connect('/run/user/10001/waffle/waffled.sock')
+    connection.sendall((json.dumps({'version': int(sys.argv[1]), 'id': 71, 'operation': {'type': 'health'}}) + '\\n').encode())
+    with connection.makefile('rb') as response:
+        print(response.readline(1048576).decode(), end='')
+"""
+    return json.loads(user_command("python", "-c", probe, str(version)).stdout)
+
+
 def unit(*args: str, ok: bool = True) -> subprocess.CompletedProcess:
     # TCG makes a full test lifecycle fit inside systemd's real 60-second
     # start-limit window. Clear only the disposable user's test counter before
@@ -157,7 +170,51 @@ def wait_service() -> None:
     raise native.ValidationError("Installed service did not become ready.")
 
 
-def guest() -> int:
+def verify_upgrade_restart(previous_client: Path, before: str, old_api: int,
+                           expected_upgrade: str, observations: dict) -> dict:
+    """Check both same-protocol upgrades and the transition from API 1 to 2."""
+    # The pre-restart client may fail because the new binary is incompatible.
+    # Check after the restart, when its actual protocol is known.
+    new_client = user_command("/usr/bin/waffle-client", "health", ok=False)
+    before_restart = wire_health(native.API_VERSION)
+    unit("restart", "waffled.service")
+    wait_service()
+    current = json.loads(user_command("/usr/bin/waffle-client", "health").stdout)
+    new_api = current["version"]
+    after = current["outcome"]["data"]["version"]
+    native.require(after != before, "Restart did not load the upgraded binary version.")
+    changed = new_api != old_api
+    if changed:
+        native.require(old_api == 1 and new_api == native.API_VERSION, "Unexpected API transition.")
+        native.require(
+            new_client.returncode != 0
+            and before_restart["outcome"]["error"]["code"] == "unsupported_version",
+            "API 1 daemon accepted API 2 before restart.",
+        )
+        native.require(wire_health(new_api)["outcome"]["status"] == "ok", "API 2 service did not answer after restart.")
+        native.require(wire_health(old_api)["outcome"]["error"]["code"] == "unsupported_version", "API 2 daemon accepted API 1 after restart.")
+        native.require(user_command(str(previous_client), "health", ok=False).returncode != 0, "Old client accepted the upgraded API.")
+    else:
+        native.require(
+            new_client.returncode == 0
+            and json.loads(new_client.stdout)["outcome"]["data"]["version"] == before,
+            "Same-API client could not query the previous service before restart.",
+        )
+    if new_api == native.API_VERSION:
+        inventory = user_cli("installed", "system")["results"]
+        native.require(
+            not inventory["failures"] and inventory["total"] > 0
+            and len(inventory["packages"]) == min(inventory["total"], native.PAGE_SIZE),
+            "Upgraded inventory did not return a bounded populated page.",
+        )
+        observations["upgraded_installed_inventory"] = {"total": inventory["total"], "page_size": len(inventory["packages"])}
+    return {
+        "from": before, "to": after, "sha256": expected_upgrade, "automatic_restart": False,
+        "api_before": old_api, "api_after": new_api, "cross_version_refusal_tested": changed,
+    }
+
+
+def guest(*, check_upgrade: bool = False) -> int:
     # Refusals must not enter cleanup/report paths that invoke guest tools.
     require_guest()
     report = {"schema_version": 1, "status": "failed", "observations": {}, "limitations": ["Direct-kernel QEMU boot, ext4 test disk: no GRUB, Btrfs recovery, desktop, installer or distribution upgrade validation.", "Local development archive uses normal pacman local-file policy; it is not a signed release repository."]}
@@ -250,20 +307,27 @@ def guest() -> int:
         user_cli("health")
         command(["pacman", "-Qkk", "waffle-foundation"])
         upgrade = Path("/opt/waffle-tests/upgrade.pkg.tar.zst")
-        if upgrade.exists():
+        # A prepared root may still contain a previous upgrade fixture.
+        # Only install an upgrade explicitly requested for this boot.
+        if check_upgrade:
             expected_upgrade = upgrade.with_suffix(".sha256").read_text().strip()
             native.require(hashlib.sha256(upgrade.read_bytes()).hexdigest() == expected_upgrade, "Upgrade package checksum mismatch.")
             before = user_cli("health")["version"]
+            # Preserve the old matching client: an API-version upgrade can replace
+            # the on-disk client while the old daemon deliberately keeps running.
+            previous_client = Path("/opt/waffle-tests/client-before-upgrade")
+            native.require(not previous_client.exists(), "Previous-client fixture already exists.")
+            shutil.copy2("/usr/bin/waffle-client", previous_client)
             command(["pacman", "-U", "--noconfirm", str(upgrade)])
             command(["pacman", "-Qkk", "waffle-foundation"])
             # The existing process remains alive until the user's explicit
             # restart; the package has no implicit service-restart hook.
-            native.require(user_cli("health")["version"] == before, "Upgrade unexpectedly restarted the user's service.")
-            unit("restart", "waffled.service")
-            wait_service()
-            after = user_cli("health")["version"]
-            native.require(after != before, "Restart did not load the upgraded binary version.")
-            observations["package_upgrade"] = {"from": before, "to": after, "sha256": expected_upgrade, "automatic_restart": False}
+            previous_health = json.loads(user_command(str(previous_client), "health").stdout)
+            native.require(previous_health["outcome"]["data"]["version"] == before, "Upgrade unexpectedly restarted the user's service.")
+            old_api = previous_health["version"]
+            observations["package_upgrade"] = verify_upgrade_restart(
+                previous_client, before, old_api, expected_upgrade, observations,
+            )
         else:
             observations["package_upgrade"] = "not tested (no second version supplied)"
         unit("stop", "waffled.service")
@@ -271,7 +335,7 @@ def guest() -> int:
         native.require(not path.exists(), "Final stop left the service socket.")
         observations["enable_restart_stop_start_disable_and_reinstall"] = "passed"
         command(["pacman", "-R", "--noconfirm", "waffle-foundation"])
-        native.require(not Path("/usr/bin/waffled").exists() and not Path("/usr/bin/waffle-client").exists() and not Path("/usr/lib/systemd/user/waffled.service").exists(), "Package removal left managed executable/unit files.")
+        native.require(not Path("/usr/bin/waffled").exists() and not Path("/usr/bin/waffle-client").exists() and not Path("/usr/bin/waffle-upgrade-preview").exists() and not Path("/usr/lib/systemd/user/waffled.service").exists(), "Package removal left managed executable/unit files.")
         native.require(command(["pacman", "-Q", "waffle-foundation"], ok=False, capture_output=True).returncode != 0, "Removed package still registered.")
         unit("daemon-reload")
         command(["loginctl", "disable-linger", "waffle"])
@@ -439,6 +503,12 @@ def outer(
         # Container preservation rules must not omit the new guest's config.
         provision_config = workspace / "pacman-provision.conf"
         provision_config.write_text("\n".join(line for line in Path("/etc/pacman.conf").read_text().splitlines() if not (line.lstrip().startswith("NoExtract") and ("etc/pacman.conf" in line or "etc/pacman.d/mirrorlist" in line))) + "\n")
+        # Container images may retain public trust data while stripping the
+        # disposable local master secret. Initialize only this container's
+        # keyring and import the image's packaged Arch trust roots. Signature
+        # verification stays enabled; no keyserver or host keyring is used.
+        command(["pacman-key", "--init"])
+        command(["pacman-key", "--populate", "archlinux"])
         packages = ["base", "linux", "python"]
         if use_upgrade_template:
             packages.extend(["sudo", "zstd"])
@@ -512,6 +582,7 @@ def outer(
     guest_mode = (
         "--guest-authorized-upgrade" if authorized_upgrade
         else "--guest-backend-cgroup" if backend_cgroup
+        else "--guest --check-upgrade" if upgrade is not None
         else "--guest"
     )
     unit_path.write_text("[Unit]\nDescription=Disposable Waffle validation\nWants=systemd-logind.service\nAfter=systemd-logind.service\n[Service]\nType=oneshot\n"
@@ -566,12 +637,14 @@ def main() -> int:
     target.add_argument("--authorized-upgrade", action="store_true", help="Run the upgrade fixture in an isolated QEMU guest.")
     target.add_argument("--backend-cgroup", action="store_true", help="Run the delegated-backend-cgroup test in an isolated QEMU guest.")
     target.add_argument("--package", type=Path)
+    parser.add_argument("--check-upgrade", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--upgrade", type=Path, help="Optional second reviewed local package, for real version-upgrade testing.")
     args = parser.parse_args()
     try:
+        native.require(args.guest or not args.check_upgrade, "--check-upgrade requires the package guest.")
         if args.guest:
             native.require(args.upgrade is None, "Guest package paths are fixed by the outer runner.")
-            return guest()
+            return guest(check_upgrade=args.check_upgrade)
         if args.guest_authorized_upgrade or args.authorized_upgrade:
             native.require(args.upgrade is None, "Authorized-upgrade fixtures use fixed package sources.")
             if args.guest_authorized_upgrade:

@@ -5,6 +5,10 @@ Package installation, removal and upgrades, GUI and AI features are planned.
 
 ## Start and inspect
 
+The 0.2.0 binaries use API 2. After upgrading from 0.1.x, update both binaries,
+reload the user manager and use `systemctl --user restart waffled.service`.
+An old running daemon will reject the new client.
+
 In an ordinary Arch login session, after the package has been installed:
 
 ```sh
@@ -15,9 +19,17 @@ waffle-client system-info
 waffle-client search system bash
 waffle-client metadata system core/bash
 waffle-client installed
+waffle-client installed system
+waffle-client installed system 100
 waffle-client updates
 waffle-client upgrade-preview
+# Optional, requires Flatpak
+waffle-client installed flatpak
 ```
+
+By default, `installed` queries both providers and reports any individual failures.
+For the next page, use the same provider and the returned `next_offset`. For
+example, `waffle-client installed all 100` starts at the 101st combined item.
 
 The updates list and upgrade preview reflect the existing pacman cache and may
 be stale. The preview resolves package metadata without applying changes.
@@ -28,15 +40,20 @@ optional login enablement is `systemctl --user enable waffled.service`.
 Service startup through an actual user manager is not established by static unit
 verification or a direct daemon run. No lingering is required.
 
-The default disables Flatpak and only reads existing pacman databases. An origin
+The default disables Flatpak catalogs; local Flatpak inventory remains available
+when the tool is installed. Existing pacman databases are never refreshed. An origin
 label is not a publisher-trust endorsement. Search can report explicit partial
-provider failures. Flatpak cached mode may access its selected remote.
+provider failures. The installed Arch inventory reports a null origin because the
+local database cannot establish it reliably. Flatpak cached mode may access its
+selected remote.
 
 ## Explicit optional configuration
 
 Copy `waffled.toml.example` from this documentation directory to your own
-`~/.config/waffle/waffled.toml` after creating that directory. To enable Flatpak,
-name only an existing default system remote. Waffle never adds one automatically.
+`~/.config/waffle/waffled.toml` after creating that directory. To enable catalog reads,
+name only an existing remote and select `flatpak_scope = "system"` or `"user"`.
+System is the default and user means the daemon owner's installation. Waffle
+never adds a remote automatically. Inventory does not depend on remote setup.
 
 Run `systemctl --user edit waffled.service` and enter:
 

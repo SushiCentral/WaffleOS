@@ -2,7 +2,7 @@
 
 ## Implemented boundary
 
-This slice is read-only and runs as the login user. It does not claim production
+The packaged daemon is read-only and runs as the login user. It does not claim production
 system-service security. Kernel Unix-socket credentials establish identity;
 message fields can never assert a username, PID, UID, executable, or command.
 Each dispatched operation requires the same non-root UID as the service owner.
@@ -19,7 +19,8 @@ ancestors such as `/run` remain part of the normal OS trust boundary.
 - Cross-user IPC access: private directories/socket plus OS credentials.
 - Malformed/oversized input: bounded reads, strict schemas, validation, deadlines.
 - Shell/option injection: typed read operations, fixed absolute executables,
-  argv arrays, `--`, conservative IDs and literal regex escaping. No shell exists.
+  argv arrays, `--`, conservative IDs and literal regex escaping. The daemon
+  never invokes a shell.
 - Backend abuse: one admitted package read, bounded connections, bounded pipes,
   timeout, explicit process failure, dedicated subprocess groups and cancellation
   guards. Native tests cover timeout, output overflow and aborted requests with
@@ -36,9 +37,10 @@ ancestors such as `/run` remain part of the normal OS trust boundary.
 - Unsafe cleanup: existing paths never replaced; cleanup checks socket inode and
   device. Stale sockets are not automatically removed.
 
-Backend process environments are cleared, then restore only fixed PATH/locale
-and HOME/XDG data/config/runtime paths needed by the user session. User-configured
-repositories and remote data are still untrusted content. Origin labels identify
+The runner clears the backend environment and sets a fixed locale. Only pacman
+and Flatpak receive a fixed PATH and the login user's HOME and XDG data, config,
+cache and runtime paths. User-configured repositories and remote data are
+still untrusted content. Origin labels identify
 configuration and do not certify publisher trust. No AUR/repository enabling,
 signature bypass, install flags, silent elevation, or arbitrary writes exist.
 
@@ -46,8 +48,9 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
 
 - Linux peer credentials, private filesystem paths, signals/cleanup, native pipe
   limits and process timeout handling passed in an ordinary-user Arch container
-  under WSL2. A real different-user denial test, full process-tree cancellation,
-  systemd sessions and VM lifecycle remain unverified.
+  under WSL2. The recorded 0.1.1 QEMU guest also passed real other-user/root denial,
+  user-manager restrictions and package/service lifecycle. This is version-specific
+  evidence, not a privileged-service audit or arbitrary process-tree supervision.
 - Same-UID processes share a trust domain; this cannot defend a user against a
   malicious process already running as that same user. Private path checks do
   not provide an openat-based race-free sandbox against that user or root.
@@ -63,23 +66,32 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
   Future mutations still require transaction-aware cancellation and recovery.
 - Pacman reads may race external package/database activity and return errors.
   There is no global database lock or recovery contract here.
+- Installed inventory is bounded to 100 items per response and uses the same read
+  gate/time/output limits. Each offset re-queries live databases; paging is not a
+  snapshot across concurrent external changes. Local pacman origin is unknown,
+  never inferred from a matching repository name. Flatpak scope is explicitly
+  selected by service configuration, not an arbitrary installation path in IPC.
 - Flatpak cached mode prefers local data, but may contact a configured server or
   write normal metadata caches. No telemetry is implemented; this is not a
   promise that upstream tools never use the network.
   A signed local file repository produced real CLI output on Flatpak 1.18.4,
   but did not populate the per-user summary cache required by `--cached`.
-  A later Flatpak 1.18.6 test warmed a signed synthetic HTTP catalog over
-  container loopback and passed cached search and metadata with the server
-  stopped. The [Flathub run](validation/flathub-catalog-2026-11-30.json) also
-  passed with a warmed cache after network disconnection. An empty cache
-  returned structured backend errors. The production service never adds or
-  refreshes remotes.
+  Signed HTTP fixtures on 27 October (user scope) and 30 November (system
+  scope) warmed a private cache over container loopback. Both passed cached
+  search and metadata with the server stopped. The separate
+  [Flathub run](validation/flathub-catalog-2026-11-30.json) also passed with a
+  warmed cache after network disconnection. An empty cache returned structured
+  backend errors. The daemon never adds or refreshes remotes.
+  `flatpak list --app` inventories the selected local scope without a remote.
+  Catalog search remains disabled until an existing remote is selected.
 - CLI table parsers need recorded live fixtures across supported backend versions.
   Strict rejection may turn unfamiliar valid output into a safe failure.
-- No polkit policy, privileged helper, cross-user API, mutation approval, transaction
-  queue, bootable rollback, service hardening audit, fuzzing or VM security review.
+- The package exposes no polkit policy, privileged helper, cross-user API,
+  mutation approval or transaction queue. Bootable rollback, a service hardening
+  audit, fuzzing and a VM security review remain open.
   A per-user unit now ships with conservative restrictions and offline syntax
-  validation; actual systemd startup/enforcement still needs VM verification.
+  validation; its 0.1.1 runtime restrictions and lifecycle passed in the recorded
+  disposable VM. New versions need their own package/upgrade validation.
 - Cargo.lock records versions; it is not a dependency security audit. Original
   Waffle code uses Apache 2.0. Dependency/component license obligations remain
   separate and must be inventoried before binary/image redistribution.
@@ -92,6 +104,8 @@ contains a user unit, with no root unit, install hooks, presets or wants-links.
 The daemon retains runtime-directory validation and inode-checked cleanup.
 No-new-privileges and process restrictions are requested by the unit; no claim
 is made that static verification establishes their runtime enforcement.
+The separate 0.1.1 VM evidence exercised these requested restrictions in a real
+user manager. Package signatures/release repository verification remain deferred.
 
 Source bundles have an explicit file/directory allowlist and actual checksum;
 private `.local` data, Git state, build outputs and environment files are excluded.
@@ -102,7 +116,25 @@ notices with hashes, including Rust standard-library notices. It fails on new
 unreviewed expressions or missing/tampered notices. This is a concrete inventory,
 not a complete legal or supply-chain audit, and system/OS-image obligations remain.
 
-## Before allowing mutations
+## VM-only transaction experiment
+
+The [authorized upgrade guest](../validation/arch/README.md#authorized-upgrade-guest)
+uses its own test-only helper, restricted sudo commands, disposable pacman
+database and preloaded synthetic archives. It compares the approved plan and
+archive digests under lock. Its interruption checks preserve evidence and
+report when inspection is needed. A matching digest alone cannot establish
+publisher trust. These tests do not establish safe recovery of a real system.
+Neither the write-capable helper nor the experimental CLI ships in the package.
+
+## Before allowing daemon mutations
+
+The internal `waffle-transactions` library tests consent bound to a complete plan
+revision, revalidation, duplicate requests, coordinator-owned workers, durable
+execution phases and conservative unknown outcomes. It has no daemon registration
+or production backend. Approval grants no OS authority. Its Linux journal is
+private local state, not an audit trail against the owning UID/root. Uncertainty
+quarantines further work; native verified reconciliation and backend ownership
+remain prerequisites. See [TRANSACTIONS.md](TRANSACTIONS.md).
 
 Keep a narrow root-owned helper separate from the per-user reader. Select and
 test Linux OS authorization (for example polkit) for each typed action; bind

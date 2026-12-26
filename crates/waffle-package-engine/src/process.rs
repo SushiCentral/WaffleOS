@@ -5,7 +5,7 @@ use crate::Task;
 use std::path::{Path, PathBuf};
 use waffle_config::valid_remote;
 use waffle_core::{ErrorCode, Result, WaffleError};
-use waffle_system_api::packages::{PackageQuery, PackageSource, validate_id};
+use waffle_system_api::packages::{InstallationScope, PackageQuery, PackageSource, validate_id};
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "process/cgroup.rs"]
@@ -28,10 +28,17 @@ pub enum ReadCommand {
         /// Validated exact identifier.
         id: String,
     },
-    /// List cached references from one existing system remote.
+    /// List cached references from one existing remote in a selected scope.
     FlatpakCatalog {
         /// Configured remote name, never a path or URL.
         remote: String,
+        /// Explicit system or daemon-owner user namespace.
+        scope: InstallationScope,
+    },
+    /// Enumerate applications in one local Flatpak installation, without a catalog.
+    FlatpakInstalled {
+        /// Explicit system or daemon-owner user namespace.
+        scope: InstallationScope,
     },
 }
 
@@ -39,7 +46,10 @@ impl ReadCommand {
     /// Produce a fixed binary and argument array after independent validation.
     pub fn invocation(&self) -> Result<(&'static str, Vec<String>)> {
         match self {
-            Self::PacmanInstalled => Ok(("/usr/bin/pacman", vec!["-Q".into()])),
+            Self::PacmanInstalled => Ok((
+                "/usr/bin/pacman",
+                vec!["-Q".into(), "--color".into(), "never".into()],
+            )),
             Self::PacmanUpdates => Ok(("/usr/bin/pacman", vec!["-Qu".into()])),
             Self::PacmanSearch { literal } => {
                 PackageQuery {
@@ -84,16 +94,43 @@ impl ReadCommand {
                     ],
                 ))
             }
-            Self::FlatpakCatalog { remote } => {
+            Self::FlatpakCatalog { remote, scope } => {
                 if !valid_remote(remote) {
                     return Err(WaffleError::new(
                         ErrorCode::InvalidInput,
                         "Invalid configured Flatpak remote.",
                     ));
                 }
-                Ok(("/usr/bin/flatpak", vec!["--system".into(), "remote-ls".into(), "--cached".into(), "--app".into(), "--columns=application:full,name:full,description:full,version:full,arch:full,branch:full".into(), "--".into(), remote.clone()]))
+                Ok((
+                    "/usr/bin/flatpak",
+                    vec![
+                        scope_arg(*scope).into(),
+                        "remote-ls".into(),
+                        "--cached".into(),
+                        "--app".into(),
+                        "--columns=application:full,name:full,description:full,version:full,arch:full,branch:full".into(),
+                        "--".into(),
+                        remote.clone(),
+                    ],
+                ))
             }
+            Self::FlatpakInstalled { scope } => Ok((
+                "/usr/bin/flatpak",
+                vec![
+                    scope_arg(*scope).into(),
+                    "list".into(),
+                    "--app".into(),
+                    "--columns=application:full,name:full,version:full,arch:full,branch:full,origin:full".into(),
+                ],
+            )),
         }
+    }
+}
+
+fn scope_arg(scope: InstallationScope) -> &'static str {
+    match scope {
+        InstallationScope::System => "--system",
+        InstallationScope::User => "--user",
     }
 }
 
@@ -112,7 +149,7 @@ mod tests {
 
     async fn pacman_updates_fixture(stdout: &str, stderr: &str, status: i32) -> Result<String> {
         run_process(
-            "/usr/bin/python",
+            "/usr/bin/python3",
             &[
                 "-c".into(),
                 PACMAN_UPDATES_FIXTURE_SCRIPT.into(),
@@ -130,7 +167,7 @@ mod tests {
 
     async fn preview_fixture(stdout: &str, stderr: &str, status: i32) -> Result<String> {
         run_preview_process(
-            Path::new("/usr/bin/python"),
+            Path::new("/usr/bin/python3"),
             &[
                 "-c".into(),
                 PREVIEW_FIXTURE_SCRIPT.into(),
@@ -312,7 +349,7 @@ mod tests {
             let deadline = if mode == "timeout" { 2 } else { 20 };
             let task = tokio::spawn(async move {
                 run_process(
-                    "/usr/bin/python",
+                    "/usr/bin/python3",
                     &args,
                     &operation(),
                     Duration::from_secs(deadline),
@@ -838,6 +875,7 @@ async fn supervise_process_with_placement(
             "XDG_RUNTIME_DIR",
             "XDG_DATA_HOME",
             "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
         ] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);

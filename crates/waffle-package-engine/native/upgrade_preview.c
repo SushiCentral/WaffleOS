@@ -1110,8 +1110,15 @@ static bool secure_tree_walk(const char *path, size_t depth, size_t *entries)
 		return false;
 	}
 	bool ok = true;
-	struct dirent *entry;
-	while(ok && (entry = readdir(directory)) != NULL) {
+	while(ok) {
+		// A partial directory listing cannot establish ownership of the tree.
+		// Recursion and lstat can change errno between directory reads.
+		errno = 0;
+		struct dirent *entry = readdir(directory);
+		if(entry == NULL) {
+			ok = errno == 0;
+			break;
+		}
 		if(strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
 			continue;
 		}
