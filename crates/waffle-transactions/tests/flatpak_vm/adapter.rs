@@ -25,8 +25,10 @@ enum Response {
     Verified {
         operations: Vec<String>,
         transferred_bytes: u64,
+        payload_bytes: u64,
     },
     Refused,
+    TransferFailed,
     Applied,
     Unchanged,
     Unknown,
@@ -112,6 +114,7 @@ impl Backend for UserFlatpak {
                 Ok(Response::Verified {
                     mut operations,
                     transferred_bytes,
+                    payload_bytes,
                 }) => {
                     operations.sort();
                     if !operations
@@ -121,13 +124,17 @@ impl Backend for UserFlatpak {
                         return ApplyOutcome::Uncertain(fault());
                     }
                     println!(
-                        "Flatpak completed {} operations, reported {transferred_bytes} bytes",
+                        "Flatpak completed {} operations, reported {transferred_bytes} bytes, served {payload_bytes} bytes",
                         operations.len()
                     );
                     ApplyOutcome::Verified
                 }
                 Ok(Response::Changed { plan }) => ApplyOutcome::Changed(plan),
                 Ok(Response::Refused) => ApplyOutcome::Refused(fault()),
+                Ok(Response::TransferFailed) => {
+                    println!("Flatpak payload refused by fixture");
+                    ApplyOutcome::Uncertain(fault())
+                }
                 // A dead worker or malformed response cannot establish absence of changes.
                 _ => ApplyOutcome::Uncertain(fault()),
             }

@@ -3,12 +3,15 @@
 from pathlib import Path
 from types import SimpleNamespace
 import json
+import tempfile
+import os
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import flatpak_vm as worker
+import flatpak_vm_http as transport
 import validate_flatpak_guest as guest
 import validate_system as vm
 
@@ -65,6 +68,46 @@ class BoundaryTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(worker.Refusal):
                 worker.validate({**intent, key: value})
 
+    def test_http_repository_rejects_private_data_and_traversal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            repo = root / "repo"
+            (repo / "objects").mkdir(parents=True)
+            obj = repo / "objects/abc.filez"
+            obj.write_text("fixture")
+            (root / "keys").write_text("private")
+            (repo / "summary").write_text("ok")
+            self.assertEqual(transport.public_path(repo, "/summary"), repo / "summary")
+            self.assertEqual(transport.public_path(repo, "/objects/abc.filez"), obj)
+            for target in ("/objects/../../keys", "/objects/%2e%2e/%2e%2e/keys", "/keys",
+                           "/objects/..%5c..%5ckeys", "/objects", "/objects//abc.filez",
+                           "/journal/transactions.jsonl", "/summary%00.json"):
+                with self.subTest(target=target):
+                    self.assertIsNone(transport.public_path(repo, target))
+            if os.name == "posix":
+                (repo / "objects/linked").symlink_to(root / "keys")
+                self.assertIsNone(transport.public_path(repo, "/objects/linked"))
+
+    @unittest.skipUnless(os.name == "posix", "requires Linux file locking")
+    def test_shared_writer_lock_rejects_contention_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(worker, "ROOT", Path(directory)):
+            with worker.exclusive():
+                with self.assertRaises(BlockingIOError), worker.exclusive():
+                    self.fail("concurrent writer admitted")
+            lock = Path(directory) / "writer.lock"
+            lock.rename(lock.with_suffix(".first"))
+            lock.symlink_to(lock.with_suffix(".first"))
+            with self.assertRaises(OSError), worker.exclusive():
+                self.fail("symlink followed")
+
+    def test_permission_review_distinguishes_types_and_sizes(self):
+        self.assertNotEqual(worker.canonical({"download_bytes": 0}),
+                            worker.canonical({"download_bytes": False}))
+        self.assertNotEqual(worker.canonical({"download_bytes": 1}),
+                            worker.canonical({"download_bytes": 1.0}))
+        with self.assertRaises(ValueError):
+            worker.canonical({"download_bytes": float("inf")})
+
     def test_unsupported_metadata_is_not_hidden(self):
         entries = {"name": "org.example.WaffleTest", "runtime": worker.RUNTIME[8:],
                    "sdk": "org.example.Sdk/x86_64/1", "command": "waffle-test"}
@@ -86,7 +129,9 @@ class BoundaryTests(unittest.TestCase):
     def test_guest_evidence_requires_all_phases_and_correct_operation_counts(self):
         output = "\n".join([
             *(f"phase: {name}" for name in guest.PHASES),
-            *(f"Flatpak completed {n} operations, reported 0 bytes" for n in [2, 1, 1]),
+            *(f"Flatpak completed {n} operations, reported 0 bytes, served {b} bytes"
+              for n, b in [(2, 400000), (1, 412345), (1, 0)]),
+            "Flatpak payload refused by fixture",
             "signed_flatpak_lifecycle: PASS",
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
         ])
@@ -94,7 +139,8 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(parse(output)["operation_counts"], [2, 1, 1])
         for text in (output.replace("signed-install", "failed"),
                      output.replace("completed 2", "completed 1"),
-                     output.replace("1 passed", "0 passed"), output * 2, output + "x" * 65536):
+                     output.replace("1 passed", "0 passed"), output.replace("served 400000", "served 0"),
+                     output.replace("Flatpak payload refused by fixture", ""), output * 2, output + "x" * 65536):
             with self.assertRaises(vm.native.ValidationError):
                 parse(text)
         with self.assertRaises(vm.native.ValidationError):

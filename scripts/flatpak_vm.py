@@ -17,10 +17,13 @@ import socket
 import stat
 import sys
 
+PORT = 39681
+URL = f"http://127.0.0.1:{PORT}"
+
 APP = "app/org.example.WaffleTest/x86_64/stable"
 RUNTIME = "runtime/org.example.Platform/x86_64/1"
 REMOTE = "waffle-fixture"
-ROOT = Path("/home/waffle/flatpak-test")
+ROOT = Path("/home/waffle/flatpak-http-test")
 DATA = ROOT / "data/flatpak"
 MAX_PLAN = 65536
 ENV = {
@@ -102,8 +105,12 @@ def validate(intent: dict) -> None:
             "Unsupported transaction intent.")
 
 
+def canonical(value) -> bytes:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()
+
+
 def sha(value) -> str:
-    return hashlib.sha256(json.dumps(value, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(canonical(value)).hexdigest()
 
 
 def commit(value: str) -> str:
@@ -197,7 +204,7 @@ class Adapter:
         remotes = installation.list_remotes()
         require(len(remotes) == 1 and remotes[0].get_name() == REMOTE
                 and not remotes[0].get_disabled() and remotes[0].get_gpg_verify()
-                and remotes[0].get_url() == (ROOT / "repo").as_uri()
+                and remotes[0].get_url() == URL
                 and (ROOT / "repo").resolve() == ROOT / "repo", "Untrusted remote.")
         config = keyfile_bytes(DATA / "repo/config")
         settings = self.keyfile(config)
@@ -286,7 +293,7 @@ class Adapter:
             try:
                 require(not self.denied and self.plan is None, "Invalid transaction.")
                 self.plan = self.resolve(transaction, intent, trust, installed)
-                if mode != "apply" or self.plan != payload:
+                if mode != "apply" or self.plan != payload or canonical(self.plan) != canonical(payload):
                     return False
                 self.started = True
                 return True
@@ -343,9 +350,17 @@ def main() -> int:
         data = sys.stdin.buffer.read(MAX_PLAN + 1)
         require(len(data) <= MAX_PLAN, "Request too large.")
         payload = json.loads(data)
-        with exclusive():
+        # The fixed loopback address is bound by this worker only while it
+        # owns the writer lock. An occupied port fails before any network I/O.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from flatpak_vm_http import serve
+        with exclusive(), serve() as server:
             adapter = Adapter()
             reply = adapter.run(sys.argv[1], payload)
+            if reply["result"] == "verified":
+                reply["payload_bytes"] = server.payload_bytes
+            elif reply["result"] == "unknown" and server.denied.is_set():
+                reply = {"result": "transfer_failed"}
     except Exception:
         # Communication or result errors after ready are never a clean refusal.
         reply = {"result": "unknown" if adapter is not None and adapter.started else "refused"}

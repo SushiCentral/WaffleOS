@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Opt-in signed-domain lifecycle checks. No native worker is linked into Waffle.
+//! Opt-in checks for the signed Flatpak fixture. No native worker is linked into Waffle.
 #![cfg(target_os = "linux")]
 
 #[path = "flatpak_vm/adapter.rs"]
@@ -46,7 +46,7 @@ impl Journal for LostCompletion {
 }
 
 fn journal() -> waffle_transactions::Result<FileJournal> {
-    FileJournal::open(Path::new("/home/waffle/flatpak-test/journal"))
+    FileJournal::open(Path::new("/home/waffle/flatpak-http-test/journal"))
 }
 
 async fn settle(
@@ -160,7 +160,34 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
         matches!(UserFlatpak.apply(&update.plan).await, ApplyOutcome::Changed(ref p) if *p == changed.plan)
     );
     assert_eq!(read("inventory").await?, before);
-    assert_eq!(execute(&service, &changed).await?.state, State::Succeeded);
+    // A real HTTP 404 on a payload happens after resolution and approval.
+    // Never retry automatically or infer rollback from a failed transfer.
+    assert_eq!(read("block").await?, before);
+    let failed = execute(&service, &changed).await?;
+    assert!(matches!(failed.state, State::OutcomeUnknown { .. }));
+    assert_eq!(
+        service
+            .prepare("fresh-update", intent(Action::Update))
+            .await,
+        Err(Error::ReconciliationRequired)
+    );
+    assert_eq!(read("unblock").await?, before);
+    let verified = service.reconcile(changed.id).await?;
+    assert_eq!(
+        verified.state,
+        State::Reconciled {
+            effect: Effect::Unchanged
+        }
+    );
+    assert_eq!(service.execute(changed.id, changed.revision)?, verified);
+    println!("phase: failed-download");
+
+    let fresh = service
+        .prepare("fresh-update", intent(Action::Update))
+        .await?;
+    assert_eq!(fresh.state, State::AwaitingReview);
+    assert_eq!(fresh.plan, changed.plan);
+    assert_eq!(execute(&service, &fresh).await?.state, State::Succeeded);
     let after = read("inventory").await?;
     assert_eq!(Some(&after[APP].0), replacement.to_commit.as_ref());
     assert_eq!(after[APP].1, replacement.permissions_after);

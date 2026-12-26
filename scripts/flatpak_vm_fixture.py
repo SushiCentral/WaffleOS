@@ -6,13 +6,17 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import os
 import subprocess
 import sys
 
 # Only these two fixed, adjacent, root-staged test modules are needed in a VM.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from flatpak_vm import (APP, DATA, REMOTE, ROOT, RUNTIME, Adapter, boundary,
+from flatpak_vm import (APP, DATA, REMOTE, ROOT, RUNTIME, URL, Adapter, boundary,
                         environment, exclusive, keyfile_bytes, require, sha)
+
+
+from flatpak_vm_http import serve
 
 
 def run(*args: str) -> str:
@@ -46,6 +50,8 @@ def publish(version: str) -> None:
     executable = app / "files/bin/waffle-test"
     executable.write_text(f"#!/bin/sh\n# Version {version}\nexit 0\n")
     executable.chmod(0o755)
+    # A distinct, incompressible payload makes the transfer observable.
+    (app / "files/payload").write_bytes(os.urandom(384 * 1024))
     shared = "ipc;network;" if version == "three" else "ipc;"
     (app / "metadata").write_text(
         f"[Application]\nname={APP.split('/')[1]}\nruntime={RUNTIME[8:]}\n"
@@ -56,7 +62,8 @@ def publish(version: str) -> None:
     if version == "one":
         public = ROOT / "fixture.asc"
         public.write_text(run("gpg", "--homedir", keys, "--armor", "--export", fingerprint))
-        run("flatpak", "--user", "remote-add", f"--gpg-import={public}", REMOTE, Path(repo).as_uri())
+        with serve():
+            run("flatpak", "--user", "remote-add", f"--gpg-import={public}", REMOTE, URL)
         config = keyfile_bytes(DATA / "repo/config")
         trusted = keyfile_bytes(DATA / f"repo/{REMOTE}.trustedkeys.gpg")
         with (ROOT / "trusted-state").open("x") as state:
@@ -73,7 +80,11 @@ def main() -> None:
             (ROOT / name).mkdir(mode=0o700)
     environment()
     with exclusive():
-        if action != "inventory":
+        if action == "block":
+            (ROOT / "block-payload").touch(mode=0o600, exist_ok=False)
+        elif action == "unblock":
+            (ROOT / "block-payload").unlink()
+        elif action != "inventory":
             publish(action)
         _, _, installed = Adapter().snapshot()
         print(json.dumps(installed))
