@@ -82,6 +82,89 @@ pub struct SearchResults {
     pub truncated: bool,
 }
 
+/// A package recorded in the local Arch package database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledPackage {
+    /// Local package name, with no inferred repository.
+    pub name: String,
+    /// Installed version as reported by pacman.
+    pub version: String,
+}
+
+/// The first 1,000 installed packages in package-name order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledPackages {
+    /// Installed package names and versions.
+    pub packages: Vec<InstalledPackage>,
+    /// More installed packages exist than fit in this response.
+    pub truncated: bool,
+}
+
+/// Maximum number of updates in one response, including room for escaped versions.
+pub const MAX_PACKAGE_UPDATES: usize = 750;
+
+/// A newer version found in Arch's cached repository databases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageUpdate {
+    /// Name of the installed package.
+    pub name: String,
+    /// Version in the local package database.
+    pub installed_version: String,
+    /// Newer version from the cached repository data.
+    pub available_version: String,
+    /// Whether pacman marks this update as ignored by its configuration.
+    pub ignored: bool,
+}
+
+/// Cached updates in package-name order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageUpdates {
+    /// Update candidates from the existing cache, which may be stale.
+    pub packages: Vec<PackageUpdate>,
+    /// More candidates exist than fit in this response.
+    pub truncated: bool,
+}
+
+/// Package selected for the add side of a full upgrade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeAddition {
+    /// Package name selected by the resolver.
+    pub name: String,
+    /// Current version, or none for a newly installed name.
+    pub installed_version: Option<String>,
+    /// Version selected from a cached repository.
+    pub available_version: String,
+    /// Repository that supplies the selected version.
+    pub repository: String,
+}
+
+/// A resolver-selected replacement relating a removal to an addition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradeReplacement {
+    /// Installed name that the preview removes.
+    pub old_name: String,
+    /// Repository package that replaces it.
+    pub new_name: String,
+}
+
+/// Complete, advisory package changes resolved against local cached metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradePreview {
+    /// Upgrades and new packages, including dependencies, sorted by name.
+    pub additions: Vec<UpgradeAddition>,
+    /// Installed packages the resolver would remove, sorted by name.
+    pub removals: Vec<InstalledPackage>,
+    /// Explicit package replacements sorted by old and new name.
+    pub replacements: Vec<UpgradeReplacement>,
+}
+
 /// Reject paths, options, shell syntax and ambiguous identities before invoking a backend.
 pub fn validate_id(source: PackageSource, id: &str) -> Result<()> {
     let segments: Vec<_> = id.split('/').collect();

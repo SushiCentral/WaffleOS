@@ -1,10 +1,19 @@
 [package]
 name = "waffle-client"
+default-run = "waffle-client"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
+
+[features]
+vm-upgrade-cli = []
+
+[[bin]]
+name = "wafflectl"
+path = "src/bin/wafflectl.rs"
+required-features = ["vm-upgrade-cli"]
 
 [dependencies]
 waffle-core.workspace = true

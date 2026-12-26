@@ -12,6 +12,8 @@ impl CommandRunner for Fixture {
     fn run(&self, command: ReadCommand) -> Task<'_, String> {
         Box::pin(async move {
             match command {
+                ReadCommand::PacmanInstalled => Ok("zlib 1:1.3-1\nbash 5.3-1\n".into()),
+                ReadCommand::PacmanUpdates => Ok("bash 5.3-1 -> 5.3-2\n".into()),
                 ReadCommand::PacmanSearch { .. } => Ok("core/bash 5.3-1\n    GNU shell\n".into()),
                 ReadCommand::PacmanMetadata { .. } => Ok(
                     "Repository : core\nName : bash\nVersion : 5.3-1\nDescription : GNU shell\n"
@@ -22,6 +24,18 @@ impl CommandRunner for Fixture {
                     "Fixture source unavailable.",
                 )),
             }
+        })
+    }
+
+    fn run_upgrade_preview(&self) -> Task<'_, String> {
+        Box::pin(async {
+            Ok(concat!(
+                "add\tbash\t5.3-1\t5.3-2\tcore\n",
+                "add\tlibexample\t\t1.0-1\tcore\n",
+                "remove\tlibold\t2.0-1\n",
+                "replace\tlibold\tlibexample\n",
+            )
+            .into())
         })
     }
 }
@@ -36,6 +50,9 @@ async fn read_only_vertical_slice_over_framed_transport()
     for operation in [
         Operation::Health {},
         Operation::SystemInfo {},
+        Operation::Installed {},
+        Operation::Updates {},
+        Operation::UpgradePreview {},
         Operation::Search {
             query: waffle_system_api::packages::PackageQuery {
                 query: "bash".into(),
@@ -68,6 +85,30 @@ async fn read_only_vertical_slice_over_framed_transport()
             return Err("Unexpected service failure".into());
         };
         match (operation, data) {
+            (Operation::Installed {}, Data::Installed { results }) => {
+                assert!(!results.truncated);
+                assert_eq!(results.packages.len(), 2);
+                assert_eq!(results.packages[0].name, "bash");
+                assert_eq!(results.packages[0].version, "5.3-1");
+            }
+            (Operation::Updates {}, Data::Updates { results }) => {
+                assert_eq!(results.packages.len(), 1);
+                assert_eq!(results.packages[0].name, "bash");
+                assert_eq!(results.packages[0].installed_version, "5.3-1");
+                assert_eq!(results.packages[0].available_version, "5.3-2");
+                assert!(!results.packages[0].ignored);
+            }
+            (Operation::UpgradePreview {}, Data::UpgradePreview { preview }) => {
+                assert_eq!(preview.additions.len(), 2);
+                assert_eq!(preview.additions[0].name, "bash");
+                assert_eq!(
+                    preview.additions[0].installed_version.as_deref(),
+                    Some("5.3-1")
+                );
+                assert_eq!(preview.additions[1].installed_version, None);
+                assert_eq!(preview.removals[0].name, "libold");
+                assert_eq!(preview.replacements[0].new_name, "libexample");
+            }
             (Operation::Search { .. }, Data::Search { results }) => {
                 assert_eq!(results.candidates[0].id, "core/bash")
             }

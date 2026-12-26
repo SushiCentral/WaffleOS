@@ -47,14 +47,15 @@ def inspect_package(archive: Path, stage: Path) -> dict:
                 output.write(source.read())
             target.chmod(member.mode)
             members.append(name)
-    required = {"usr/bin/waffled", "usr/bin/waffle-client", "usr/lib/systemd/user/waffled.service", "usr/share/licenses/waffle-foundation/LICENSE", "usr/share/licenses/waffle-foundation/NOTICE", "usr/share/licenses/waffle-foundation/third-party/inventory.json"}
+    required = {"usr/bin/waffled", "usr/bin/waffle-client", "usr/bin/waffle-upgrade-preview", "usr/lib/systemd/user/waffled.service", "usr/share/licenses/waffle-foundation/LICENSE", "usr/share/licenses/waffle-foundation/NOTICE", "usr/share/licenses/waffle-foundation/third-party/inventory.json"}
     validate_arch.require(required.issubset(members), "Package is missing required binaries, user unit or licenses.")
     validate_arch.require(not any("systemd/system/" in name or name.endswith(".install") or ".wants/" in name for name in members), "Package unexpectedly changes system services or enablement.")
-    for name in ("waffled", "waffle-client"):
+    for name in ("waffled", "waffle-client", "waffle-upgrade-preview"):
         binary = stage / "usr/bin" / name
         validate_arch.require(stat.S_IMODE(binary.stat().st_mode) == 0o755, "Packaged executable permissions are wrong.")
-        result = subprocess.run([str(binary), "--version"], check=True, capture_output=True, text=True, timeout=10)
-        validate_arch.require(result.stdout.strip() == f"{name} {arch_package.version()}", "Packaged binary version is wrong.")
+        if name != "waffle-upgrade-preview":
+            result = subprocess.run([str(binary), "--version"], check=True, capture_output=True, text=True, timeout=10)
+            validate_arch.require(result.stdout.strip() == f"{name} {arch_package.version()}", "Packaged binary version is wrong.")
         libraries = subprocess.run(["ldd", str(binary)], check=True, capture_output=True, text=True, timeout=10)
         validate_arch.require("not found" not in libraries.stdout, "A packaged binary has unresolved system libraries.")
     inventory = json.loads((stage / "usr/share/licenses/waffle-foundation/third-party/inventory.json").read_text())
@@ -92,6 +93,8 @@ def inspect_package(archive: Path, stage: Path) -> dict:
                 bash = next(item for item in results["candidates"] if item["id"] == "core/bash")
                 metadata = validate_arch.cli(stage / "usr/bin/waffle-client", env, "metadata", "system", bash["id"])["package"]
                 validate_arch.require(metadata["id"] == bash["id"], "Staged native metadata differs from search.")
+                preview = validate_arch.cli(stage / "usr/bin/waffle-client", env, "upgrade-preview")
+                validate_arch.require(preview.get("type") == "upgrade_preview", "Staged preview returned the wrong response type.")
                 validate_arch.stop_daemon(process, 15)
                 validate_arch.require(not path.exists(), "Staged daemon did not remove its socket.")
             finally:

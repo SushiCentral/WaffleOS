@@ -12,10 +12,13 @@
 | Explicit native pacman search/exact metadata integration | Passed |
 | Actual client, daemon, permissions, malformed protocol and shutdown | Passed in Arch userspace |
 | Backend timeout, output overflow and cancellation with a real descendant | All three stop leader and descendant |
+| Delegated cgroup v2 with a descendant in a new Unix session | [Passed in QEMU](validation/backend-cgroup-2026-11-30.json) after leader exit, timeout, output overflow, and cancellation. Each per-command cgroup was removed. |
 | Arch 0.1.1 package build, archive/notice checks and staged binary reads | Passed |
 | Direct-kernel Arch boot and package lifecycle in unprivileged QEMU TCG | Passed: clean install, user service and reads, cross-user/root denial, pacman-lock preservation, enable/restart/stop/start/disable/reinstall, 0.1.0→0.1.1 upgrade and removal |
 | Flatpak 1.18.4 signed local repository CLI and recorded parser fixture | Passed |
 | Flatpak cached native integration against that file remote | Failed: no per-user cached summary |
+| Flatpak 1.18.6 cached search and metadata from a signed synthetic HTTP remote | Passed through the native engine and CLI/daemon with the loopback server stopped |
+| Flatpak 1.18.6 cached search and metadata against public Flathub | Passed with a warmed cache online and offline. An empty cache returned `backend_failure` for both requests. |
 
 The [native runner evidence](validation/arch-native-0.1.1-2026-10-25.json)
 records the debug run before the additional recorded Flatpak fixture test.
@@ -41,11 +44,17 @@ the subprocess fixture, never for production backend selection.
 The [Flatpak fixture](validation/flatpak-local-fixture-2026-10-25.json) records
 a synthetic application exported through the real signed CLI pipeline. No
 application/runtime was installed. The [failed cached run](validation/flatpak-cached-failed-2026-10-25.json)
-is retained as a failure. Public and loopback HTTP remote setup were blocked by
-automatic approval review with no specific reason supplied; they were not
-retried through another mechanism. Positive cached/HTTP integration and real
-upstream catalog compatibility remain unverified. The ordinary validation
-runner still never adds or refreshes remotes.
+is retained as a failure. On 30 November 2026, the [signed HTTP fixture](validation/flatpak-cached-2026-11-30.json)
+warmed the ordinary user's cache over loopback in a network-disabled Arch
+container. The real Flatpak CLI returned the same catalog row after the server
+stopped, and Waffle's native engine and CLI/daemon both passed search and exact
+metadata checks. The [public Flathub run](validation/flathub-catalog-2026-11-30.json)
+loaded 3,574 catalog rows from the existing signed system remote. Waffle found
+GNOME Calculator and retrieved its exact metadata before and after disconnecting
+the container. Raw cached output matched byte for byte across the outage. The
+remote configuration stayed unchanged and zero Flatpak apps or runtimes were
+installed. This records one remote and Flatpak version. The ordinary validation
+runner never adds or refreshes remotes.
 
 Keep detached-process/cgroup ownership, real external transaction races,
 privileged authorization/consent, mutation interruption/recovery, signed release

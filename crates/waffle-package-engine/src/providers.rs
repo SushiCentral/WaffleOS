@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
-    Provider, Task, backend_failure,
+    MAX_UPGRADE_PREVIEW_ITEMS, Provider, Task, backend_failure,
     process::{CommandRunner, ReadCommand},
     validate_candidate,
 };
 use std::sync::Arc;
 use waffle_core::{ErrorCode, Result, WaffleError};
-use waffle_system_api::packages::{PackageCandidate, PackageSource, validate_id};
+use waffle_system_api::packages::{
+    InstalledPackage, PackageCandidate, PackageSource, PackageUpdate, UpgradeAddition,
+    UpgradePreview, UpgradeReplacement, validate_id,
+};
 
 /// Native read-only provider, with an injectable command boundary.
 pub struct NativeProvider {
@@ -112,6 +115,113 @@ impl Provider for NativeProvider {
             }
         })
     }
+    fn installed(&self) -> Task<'_, Vec<InstalledPackage>> {
+        Box::pin(async move {
+            if self.source != PackageSource::System {
+                return Err(crate::unavailable());
+            }
+            let output = self.runner.run(ReadCommand::PacmanInstalled).await?;
+            parse_pacman_installed(&output)
+        })
+    }
+    fn updates(&self) -> Task<'_, Vec<PackageUpdate>> {
+        Box::pin(async move {
+            if self.source != PackageSource::System {
+                return Err(crate::unavailable());
+            }
+            let output = self.runner.run(ReadCommand::PacmanUpdates).await?;
+            parse_pacman_updates(&output)
+        })
+    }
+    fn upgrade_preview(&self) -> Task<'_, UpgradePreview> {
+        Box::pin(async move {
+            if self.source != PackageSource::System {
+                return Err(crate::unavailable());
+            }
+            let output = self.runner.run_upgrade_preview().await?;
+            parse_upgrade_preview(&output)
+        })
+    }
+}
+
+fn parse_upgrade_preview(output: &str) -> Result<UpgradePreview> {
+    let mut preview = UpgradePreview {
+        additions: Vec::new(),
+        removals: Vec::new(),
+        replacements: Vec::new(),
+    };
+    for (row_count, line) in output.split_terminator('\n').enumerate() {
+        if line.is_empty() || line.contains('\r') || row_count == MAX_UPGRADE_PREVIEW_ITEMS {
+            return Err(backend_failure());
+        }
+        let fields: Vec<_> = line.split('\t').collect();
+        match fields.as_slice() {
+            [
+                "add",
+                name,
+                installed_version,
+                available_version,
+                repository,
+            ] => {
+                preview.additions.push(UpgradeAddition {
+                    name: (*name).into(),
+                    installed_version: (!installed_version.is_empty())
+                        .then(|| (*installed_version).into()),
+                    available_version: (*available_version).into(),
+                    repository: (*repository).into(),
+                });
+            }
+            ["remove", name, version] => preview.removals.push(InstalledPackage {
+                name: (*name).into(),
+                version: (*version).into(),
+            }),
+            ["replace", old_name, new_name] => {
+                preview.replacements.push(UpgradeReplacement {
+                    old_name: (*old_name).into(),
+                    new_name: (*new_name).into(),
+                });
+            }
+            _ => return Err(backend_failure()),
+        }
+    }
+    Ok(preview)
+}
+
+fn parse_pacman_installed(output: &str) -> Result<Vec<InstalledPackage>> {
+    let mut result = Vec::new();
+    for line in output.lines() {
+        let (name, version) = line.split_once(' ').ok_or_else(backend_failure)?;
+        if name.is_empty() || version.is_empty() || version.contains(' ') {
+            return Err(backend_failure());
+        }
+        result.push(InstalledPackage {
+            name: name.into(),
+            version: version.into(),
+        });
+    }
+    Ok(result)
+}
+
+fn parse_pacman_updates(output: &str) -> Result<Vec<PackageUpdate>> {
+    let mut result = Vec::new();
+    for line in output.lines() {
+        let fields: Vec<_> = line.split(' ').collect();
+        if line.is_empty()
+            || line.trim() != line
+            || (fields.len() != 4 && fields.len() != 5)
+            || fields[2] != "->"
+            || (fields.len() == 5 && fields[4] != "[ignored]")
+        {
+            return Err(backend_failure());
+        }
+        result.push(PackageUpdate {
+            name: fields[0].into(),
+            installed_version: fields[1].into(),
+            available_version: fields[3].into(),
+            ignored: fields.len() == 5,
+        });
+    }
+    Ok(result)
 }
 
 fn parse_pacman_search(output: &str) -> Result<Vec<PackageCandidate>> {

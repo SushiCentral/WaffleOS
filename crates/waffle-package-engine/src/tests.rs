@@ -4,9 +4,11 @@ use super::*;
 use crate::process::NativeRunner;
 use crate::process::{CommandRunner, ReadCommand};
 use std::{sync::Mutex, time::Duration};
+use waffle_system_api::packages::{MAX_PACKAGE_UPDATES, UpgradeReplacement};
 
 struct FixtureRunner {
     output: std::result::Result<String, ErrorCode>,
+    preview_output: std::result::Result<String, ErrorCode>,
     calls: Mutex<Vec<ReadCommand>>,
 }
 impl CommandRunner for FixtureRunner {
@@ -21,10 +23,26 @@ impl CommandRunner for FixtureRunner {
                 .map_err(|code| WaffleError::new(code, "Fixture backend failure."))
         })
     }
+
+    fn run_upgrade_preview(&self) -> Task<'_, String> {
+        Box::pin(async move {
+            self.preview_output
+                .clone()
+                .map_err(|code| WaffleError::new(code, "Fixture preview failure."))
+        })
+    }
 }
 fn fixture(output: &str) -> Arc<FixtureRunner> {
     Arc::new(FixtureRunner {
         output: Ok(output.into()),
+        preview_output: Err(ErrorCode::BackendUnavailable),
+        calls: Mutex::new(Vec::new()),
+    })
+}
+fn preview_fixture(output: &str) -> Arc<FixtureRunner> {
+    Arc::new(FixtureRunner {
+        output: Ok(String::new()),
+        preview_output: Ok(output.into()),
         calls: Mutex::new(Vec::new()),
     })
 }
@@ -53,6 +71,310 @@ async fn recorded_pacman_7_1_output_is_accepted() -> Result<()> {
         Some("The GNU Bourne Again shell")
     );
     assert_eq!(package.installed, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn installed_pacman_fixture_is_sorted_and_uses_local_names() -> Result<()> {
+    let runner = fixture(include_str!("../tests/fixtures/pacman-7.1.0-query.txt"));
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner.clone()))])?;
+    let inventory = engine.installed().await?;
+    assert_eq!(
+        inventory
+            .packages
+            .iter()
+            .map(|package| (package.name.as_str(), package.version.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("base", "3-2"),
+            ("bash", "5.3.20-1"),
+            ("linux", "6.12.4.arch1-1")
+        ]
+    );
+    assert!(!inventory.truncated);
+    assert_eq!(
+        runner
+            .calls
+            .lock()
+            .map_err(|_| backend_failure())?
+            .as_slice(),
+        &[ReadCommand::PacmanInstalled]
+    );
+    assert_eq!(
+        ReadCommand::PacmanInstalled.invocation()?,
+        ("/usr/bin/pacman", vec!["-Q".into()])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn installed_pacman_output_is_strict_and_capped() -> Result<()> {
+    for output in [
+        "not-a-row\n",
+        "bash 5.3-1 extra\n",
+        "../bash 5.3-1\n",
+        "bash 5.3-1\n\nbase 3-2\n",
+        "bash 5.3-1\nbase 3-2\nbash 5.4-1\n",
+        "bash 5.3-1\u{1b}\n",
+    ] {
+        let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(fixture(output)))])?;
+        assert_eq!(
+            engine.installed().await.err().map(|error| error.code),
+            Some(ErrorCode::BackendFailure),
+            "unexpectedly accepted {output:?}"
+        );
+    }
+
+    let runner = fixture("");
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner))])?;
+    assert!(engine.installed().await?.packages.is_empty());
+
+    let mut output = String::new();
+    for index in (0..1005).rev() {
+        output.push_str(&format!("pkg{index:04} 1.0-1\n"));
+    }
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(fixture(&output)))])?;
+    let inventory = engine.installed().await?;
+    assert_eq!(inventory.packages.len(), 1000);
+    assert!(inventory.truncated);
+    assert_eq!(
+        inventory.packages.first().map(|p| p.name.as_str()),
+        Some("pkg0000")
+    );
+    assert_eq!(
+        inventory.packages.last().map(|p| p.name.as_str()),
+        Some("pkg0999")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn installed_output_accepts_arch_names_and_unicode_versions() -> Result<()> {
+    let runner = fixture("_local 1.0-1\n+local 2.0-1\n@local 3.0-1+Δ\n");
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner))])?;
+    let inventory = engine.installed().await?;
+    assert_eq!(
+        inventory
+            .packages
+            .iter()
+            .map(|package| (package.name.as_str(), package.version.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("+local", "2.0-1"),
+            ("@local", "3.0-1+Δ"),
+            ("_local", "1.0-1")
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn recorded_pacman_updates_are_parsed_sorted_and_use_cached_query() -> Result<()> {
+    let runner = fixture(include_str!("../tests/fixtures/pacman-7.1.0-updates.txt"));
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner.clone()))])?;
+    let updates = engine.updates().await?;
+    assert_eq!(
+        updates
+            .packages
+            .iter()
+            .map(|package| (
+                package.name.as_str(),
+                package.installed_version.as_str(),
+                package.available_version.as_str(),
+                package.ignored,
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("bash", "5.3.20-1", "5.3.21-1", false),
+            ("linux", "6.12.4.arch1-1", "6.12.5.arch1-1", false),
+            ("pacman", "7.1.0-1", "7.1.1-1", true),
+        ]
+    );
+    assert!(!updates.truncated);
+    assert_eq!(
+        runner
+            .calls
+            .lock()
+            .map_err(|_| backend_failure())?
+            .as_slice(),
+        &[ReadCommand::PacmanUpdates]
+    );
+    assert_eq!(
+        ReadCommand::PacmanUpdates.invocation()?,
+        ("/usr/bin/pacman", vec!["-Qu".into()])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pacman_updates_output_is_strict_deduplicated_and_capped() -> Result<()> {
+    for output in [
+        "not-a-row\n",
+        "bash 5.3-1 -> 5.4-1 extra\n",
+        "../bash 5.3-1 -> 5.4-1\n",
+        "bash 5.3-1 -> 5.4-1\n\nbase 3-2 -> 3-3\n",
+        "bash 5.3-1 -> 5.3-1\n",
+        "bash 5.3-1 -> 5.4-1 [unknown]\n",
+        "bash  5.3-1 -> 5.4-1\n",
+        "bash\t5.3-1 -> 5.4-1\n",
+        "bash 5.3-1 -> 5.4-1\nbash 5.3-1 -> 5.4-1\n",
+        "bash 5.3-1 -> 5.4-1\nbash 5.3-1 -> 5.5-1\n",
+        "bash 5.3-1 -> 5.4-1\u{1b}\n",
+    ] {
+        let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(fixture(output)))])?;
+        assert_eq!(
+            engine.updates().await.err().map(|error| error.code),
+            Some(ErrorCode::BackendFailure),
+            "unexpectedly accepted {output:?}"
+        );
+    }
+
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(fixture("")))])?;
+    assert!(engine.updates().await?.packages.is_empty());
+
+    let mut output = String::new();
+    for index in (0..MAX_PACKAGE_UPDATES + 5).rev() {
+        output.push_str(&format!("pkg{index:04} 1.0-1 -> 2.0-1\n"));
+    }
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(fixture(&output)))])?;
+    let updates = engine.updates().await?;
+    assert_eq!(updates.packages.len(), MAX_PACKAGE_UPDATES);
+    assert!(updates.truncated);
+    assert_eq!(
+        updates
+            .packages
+            .first()
+            .map(|package| package.name.as_str()),
+        Some("pkg0000")
+    );
+    assert_eq!(
+        updates.packages.last().map(|package| package.name.as_str()),
+        Some("pkg0749")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrade_preview_tsv_is_parsed_sorted_and_complete() -> Result<()> {
+    let runner = preview_fixture(
+        "add\tnewpkg\t\t1.0-1\textra\nadd\tbash\t5.3.20-1\t5.3.21-1\tcore\nremove\toldlib\t1.0-1\nreplace\toldlib\tnewpkg\n",
+    );
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner))])?;
+    let preview = engine.upgrade_preview().await?;
+    assert_eq!(
+        preview
+            .additions
+            .iter()
+            .map(|item| (
+                item.name.as_str(),
+                item.installed_version.as_deref(),
+                item.available_version.as_str(),
+                item.repository.as_str(),
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("bash", Some("5.3.20-1"), "5.3.21-1", "core"),
+            ("newpkg", None, "1.0-1", "extra"),
+        ]
+    );
+    assert_eq!(
+        preview.removals,
+        vec![InstalledPackage {
+            name: "oldlib".into(),
+            version: "1.0-1".into(),
+        }]
+    );
+    assert_eq!(
+        preview.replacements,
+        vec![UpgradeReplacement {
+            old_name: "oldlib".into(),
+            new_name: "newpkg".into(),
+        }]
+    );
+
+    let reinstall = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(preview_fixture(
+        "add\tbash\t5.3.20-1\t5.3.20-1\tcore\n",
+    )))])?;
+    assert_eq!(reinstall.upgrade_preview().await?.additions.len(), 1);
+
+    let empty = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(preview_fixture("")))])?;
+    let empty = empty.upgrade_preview().await?;
+    assert!(empty.additions.is_empty());
+    assert!(empty.removals.is_empty());
+    assert!(empty.replacements.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrade_preview_withholds_malformed_or_oversized_plans() -> Result<()> {
+    for output in [
+        "add\tbash\t1.0\t2.0\n",
+        "add\t../bash\t1.0\t2.0\tcore\n",
+        "add\tbash\t1.0\t2.0\textra\textra\n",
+        "add\tbash\t1.0\t2.0\tcore\n\n",
+        "remove\toldlib\t1.0\nreplace\toldlib\tmissing\n",
+        "add\tbash\t1.0\t2.0\tcore\nadd\tbash\t2.0\t3.0\textra\n",
+    ] {
+        let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(preview_fixture(
+            output,
+        )))])?;
+        assert_eq!(
+            engine.upgrade_preview().await.err().map(|error| error.code),
+            Some(ErrorCode::BackendFailure),
+            "unexpectedly accepted {output:?}"
+        );
+    }
+
+    let oversized_version = "v".repeat(257);
+    let output = format!("add\tbash\t\t{oversized_version}\tcore\n");
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(preview_fixture(
+        &output,
+    )))])?;
+    assert_eq!(
+        engine.upgrade_preview().await.err().map(|error| error.code),
+        Some(ErrorCode::BackendFailure)
+    );
+
+    let mut output = String::new();
+    for index in 0..=MAX_UPGRADE_PREVIEW_ITEMS {
+        output.push_str(&format!("add\tpkg{index:04}\t\t1.0\tcore\n"));
+    }
+    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(preview_fixture(
+        &output,
+    )))])?;
+    assert_eq!(
+        engine.upgrade_preview().await.err().map(|error| error.code),
+        Some(ErrorCode::BackendFailure)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrade_preview_is_system_only_and_maps_helper_failures() -> Result<()> {
+    let flatpak = NativeProvider::flatpak("existing".into(), fixture(""))?;
+    let engine = PackageEngine::new(vec![Arc::new(flatpak)])?;
+    assert_eq!(
+        engine.upgrade_preview().await.err().map(|error| error.code),
+        Some(ErrorCode::BackendUnavailable)
+    );
+
+    for code in [
+        ErrorCode::Busy,
+        ErrorCode::BackendUnavailable,
+        ErrorCode::ResolutionFailed,
+        ErrorCode::BackendFailure,
+    ] {
+        let runner = Arc::new(FixtureRunner {
+            output: Ok(String::new()),
+            preview_output: Err(code),
+            calls: Mutex::new(Vec::new()),
+        });
+        let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner))])?;
+        assert_eq!(
+            engine.upgrade_preview().await.err().map(|error| error.code),
+            Some(code)
+        );
+    }
     Ok(())
 }
 
@@ -171,6 +493,7 @@ async fn empty_partial_failed_and_hostile_outputs() -> Result<()> {
     ] {
         let runner = Arc::new(FixtureRunner {
             output: Err(code),
+            preview_output: Err(ErrorCode::BackendUnavailable),
             calls: Mutex::new(Vec::new()),
         });
         let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(runner))])?;
@@ -250,6 +573,18 @@ async fn concurrent_queries_are_bounded_and_cancellation_releases_slot() -> Resu
         .map_err(|_| backend_failure())?;
     assert_eq!(
         engine.search(&query(None)).await.err().map(|e| e.code),
+        Some(ErrorCode::Busy)
+    );
+    assert_eq!(
+        engine.installed().await.err().map(|e| e.code),
+        Some(ErrorCode::Busy)
+    );
+    assert_eq!(
+        engine.updates().await.err().map(|e| e.code),
+        Some(ErrorCode::Busy)
+    );
+    assert_eq!(
+        engine.upgrade_preview().await.err().map(|e| e.code),
         Some(ErrorCode::Busy)
     );
     running.abort();

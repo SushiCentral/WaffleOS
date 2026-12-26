@@ -12,6 +12,62 @@ spec.loader.exec_module(validation)
 
 
 class RunnerSafetyTests(unittest.TestCase):
+    def test_pacman_updates_match_sorted_positive_fixture(self):
+        pacman = Mock(
+            returncode=0,
+            stdout=b"zlib 1.3.1-1 -> 1.3.2-1 [ignored]\nbash 5.2.037-1 -> 5.2.037-2\n",
+            stderr=b"",
+        )
+        with patch.object(validation.subprocess, "run", return_value=pacman) as execute:
+            expected, status = validation.pacman_updates({})
+
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            expected,
+            [
+                {"name": "bash", "installed_version": "5.2.037-1", "available_version": "5.2.037-2", "ignored": False},
+                {"name": "zlib", "installed_version": "1.3.1-1", "available_version": "1.3.2-1", "ignored": True},
+            ],
+        )
+        response = {"type": "updates", "results": {"packages": expected, "truncated": False}}
+        validation.compare_updates(response, expected)
+        self.assertEqual(execute.call_args.args[0], ["/usr/bin/pacman", "-Qu"])
+        self.assertEqual(execute.call_args.kwargs["env"]["LC_ALL"], "C")
+
+    def test_pacman_updates_accept_clean_no_updates_exit_status(self):
+        pacman = Mock(returncode=1, stdout=b"", stderr=b"")
+        with patch.object(validation.subprocess, "run", return_value=pacman):
+            expected, status = validation.pacman_updates({})
+
+        self.assertEqual(expected, [])
+        self.assertEqual(status, 1)
+        validation.compare_updates(
+            {"type": "updates", "results": {"packages": [], "truncated": False}},
+            expected,
+        )
+
+    def test_pacman_updates_reject_missing_sync_database_diagnostic(self):
+        pacman = Mock(
+            returncode=1,
+            stdout=b"",
+            stderr=b"warning: database file for 'core' does not exist (use '-Sy' to download)\n",
+        )
+        with patch.object(validation.subprocess, "run", return_value=pacman):
+            with self.assertRaisesRegex(validation.ValidationError, "diagnosed a problem"):
+                validation.pacman_updates({})
+
+    def test_updates_truncation_uses_750_item_cap(self):
+        expected = [
+            {"name": f"package-{index:04d}", "installed_version": "1", "available_version": "2", "ignored": False}
+            for index in range(751)
+        ]
+        response = {
+            "type": "updates",
+            "results": {"packages": expected[:750], "truncated": True},
+        }
+
+        validation.compare_updates(response, expected)
+
     def test_non_linux_preflight_has_no_process_or_evidence_side_effects(self):
         with patch.object(validation.sys, "platform", "win32"), patch.object(validation.subprocess, "run") as execute, patch.object(validation.Path, "mkdir") as create:
             with self.assertRaisesRegex(validation.ValidationError, "requires Linux"):

@@ -27,6 +27,8 @@ pub enum ErrorCode {
     BackendUnavailable,
     /// A provider failed, returned invalid data, or exceeded output limits.
     BackendFailure,
+    /// Package metadata could not resolve a complete upgrade preview.
+    ResolutionFailed,
     /// A bounded operation took too long.
     Timeout,
     /// The requested package was not found.

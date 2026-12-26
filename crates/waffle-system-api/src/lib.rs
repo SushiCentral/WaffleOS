@@ -3,7 +3,10 @@
 pub mod framing;
 pub mod packages;
 
-use packages::{PackageCandidate, PackageQuery, PackageSource, SearchResults, validate_id};
+use packages::{
+    InstalledPackages, PackageCandidate, PackageQuery, PackageSource, PackageUpdates,
+    SearchResults, UpgradePreview, validate_id,
+};
 use serde::{Deserialize, Serialize};
 use waffle_core::{ErrorCode, Result, WaffleError};
 
@@ -34,6 +37,12 @@ pub enum Operation {
     Health {},
     /// Return architecture, OS family, and build version, without host identifiers.
     SystemInfo {},
+    /// List packages installed in the local Arch package database.
+    Installed {},
+    /// List updates found in Arch's cached repository data.
+    Updates {},
+    /// Resolve a full system upgrade against existing Arch package data.
+    UpgradePreview {},
     /// Search configured package sources.
     Search {
         /// Validated literal search text.
@@ -179,6 +188,21 @@ pub enum Data {
         /// Foundation version.
         version: String,
     },
+    /// Local Arch package inventory.
+    Installed {
+        /// Installed packages and an explicit truncation indicator.
+        results: InstalledPackages,
+    },
+    /// Update candidates found without refreshing any repository.
+    Updates {
+        /// Cached update candidates and an explicit truncation indicator.
+        results: PackageUpdates,
+    },
+    /// Advisory cached-metadata upgrade preview.
+    UpgradePreview {
+        /// All resolved additions, removals and replacements.
+        preview: UpgradePreview,
+    },
     /// Search result with explicit partial failures.
     Search {
         /// Matches and provider diagnostics.
@@ -198,9 +222,29 @@ mod tests {
     fn protocol_validation() -> Result<()> {
         let request = decode_request(br#"{"version":1,"id":7,"operation":{"type":"health"}}"#)?;
         assert_eq!(request.id, 7);
+        let installed =
+            decode_request(br#"{"version":1,"id":8,"operation":{"type":"installed"}}"#)?;
+        assert!(matches!(installed.operation, Operation::Installed {}));
+        let updates = decode_request(br#"{"version":1,"id":9,"operation":{"type":"updates"}}"#)?;
+        assert!(matches!(updates.operation, Operation::Updates {}));
+        let preview =
+            decode_request(br#"{"version":1,"id":10,"operation":{"type":"upgrade_preview"}}"#)?;
+        assert!(matches!(preview.operation, Operation::UpgradePreview {}));
         for (input, code) in [
             ("{}", ErrorCode::MalformedRequest),
             ("not json", ErrorCode::MalformedRequest),
+            (
+                r#"{"version":1,"id":1,"operation":{"type":"upgrade_preview","apply":true}}"#,
+                ErrorCode::UnsupportedOperation,
+            ),
+            (
+                r#"{"version":1,"id":1,"operation":{"type":"updates","refresh":true}}"#,
+                ErrorCode::UnsupportedOperation,
+            ),
+            (
+                r#"{"version":1,"id":1,"operation":{"type":"installed","source":"flatpak"}}"#,
+                ErrorCode::UnsupportedOperation,
+            ),
             (
                 r#"{"version":2,"id":1,"operation":{"type":"future"}}"#,
                 ErrorCode::UnsupportedVersion,

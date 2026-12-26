@@ -1,7 +1,7 @@
 # Waffle Foundation — development package
 
 This package supplies an ordinary-user read-only daemon and diagnostic client.
-There are no install/remove/update API operations, GUI or AI features yet.
+Package installation, removal and upgrades, GUI and AI features are planned.
 
 ## Start and inspect
 
@@ -14,7 +14,13 @@ waffle-client health
 waffle-client system-info
 waffle-client search system bash
 waffle-client metadata system core/bash
+waffle-client installed
+waffle-client updates
+waffle-client upgrade-preview
 ```
+
+The updates list and upgrade preview reflect the existing pacman cache and may
+be stale. The preview resolves package metadata without applying changes.
 
 Run user commands without sudo. Do not run waffled as root. Package installation
 does not start or enable it. If service startup has been verified in your VM,

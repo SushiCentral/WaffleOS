@@ -49,6 +49,7 @@ or deletes a prior stage. Evidence is saved to `validation.json`.
 | --- | --- |
 | `/usr/bin/waffled` | Ordinary-user read-only daemon |
 | `/usr/bin/waffle-client` | Diagnostic client |
+| `/usr/bin/waffle-upgrade-preview` | Ordinary-user libalpm preview helper |
 | `/usr/lib/systemd/user/waffled.service` | Opt-in user unit, never root/system unit |
 | `/usr/share/doc/waffle-foundation/` | Example config, usage and security notes |
 | `/usr/share/licenses/waffle-foundation/` | Project license/NOTICE, dependency inventory/texts |

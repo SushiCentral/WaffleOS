@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Allowlisted process commands with fixed executable paths and bounded lifetime/output.
 use crate::Task;
+#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
 use waffle_config::valid_remote;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{PackageQuery, PackageSource, validate_id};
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "process/cgroup.rs"]
+mod cgroup;
+
 /// Narrow backend command set; no executable or arbitrary option can arrive over IPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadCommand {
+    /// List installed packages from pacman's local database.
+    PacmanInstalled,
+    /// Compare installed packages with existing sync databases; never refresh them.
+    PacmanUpdates,
     /// Search cached pacman sync databases; never refresh them.
     PacmanSearch {
         /// Literal validated text, escaped as a POSIX extended regex.
@@ -29,6 +39,8 @@ impl ReadCommand {
     /// Produce a fixed binary and argument array after independent validation.
     pub fn invocation(&self) -> Result<(&'static str, Vec<String>)> {
         match self {
+            Self::PacmanInstalled => Ok(("/usr/bin/pacman", vec!["-Q".into()])),
+            Self::PacmanUpdates => Ok(("/usr/bin/pacman", vec!["-Qu".into()])),
             Self::PacmanSearch { literal } => {
                 PackageQuery {
                     query: literal.clone(),
@@ -96,6 +108,41 @@ mod tests {
         }
     }
 
+    const PACMAN_UPDATES_FIXTURE_SCRIPT: &str = "import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write(sys.argv[2]); sys.exit(int(sys.argv[3]))";
+
+    async fn pacman_updates_fixture(stdout: &str, stderr: &str, status: i32) -> Result<String> {
+        run_process(
+            "/usr/bin/python",
+            &[
+                "-c".into(),
+                PACMAN_UPDATES_FIXTURE_SCRIPT.into(),
+                stdout.into(),
+                stderr.into(),
+                status.to_string(),
+            ],
+            &ReadCommand::PacmanUpdates,
+            Duration::from_secs(2),
+        )
+        .await
+    }
+
+    const PREVIEW_FIXTURE_SCRIPT: &str = "import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write(sys.argv[2]); sys.exit(int(sys.argv[3]))";
+
+    async fn preview_fixture(stdout: &str, stderr: &str, status: i32) -> Result<String> {
+        run_preview_process(
+            Path::new("/usr/bin/python"),
+            &[
+                "-c".into(),
+                PREVIEW_FIXTURE_SCRIPT.into(),
+                stdout.into(),
+                stderr.into(),
+                status.to_string(),
+            ],
+            Duration::from_secs(2),
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn process_deadline_exit_status_and_execution_failures() {
         let timeout = run_process(
@@ -128,6 +175,97 @@ mod tests {
             denied.err().map(|e| e.code),
             Some(ErrorCode::BackendFailure)
         );
+    }
+
+    #[tokio::test]
+    async fn pacman_updates_empty_and_missing_database_statuses_are_distinct() -> Result<()> {
+        assert_eq!(pacman_updates_fixture("", "", 1).await?, "");
+        assert_eq!(
+            pacman_updates_fixture("", "error: no usable package repositories configured.\n", 1)
+                .await
+                .err()
+                .map(|error| error.code),
+            Some(ErrorCode::BackendUnavailable)
+        );
+        assert_eq!(
+            pacman_updates_fixture(
+                "",
+                "warning: database file for 'core' does not exist (use '-Sy' to download)\nwarning: database file for 'extra' does not exist (use '-Sy' to download)\n",
+                1
+            )
+            .await
+            .err()
+            .map(|error| error.code),
+            Some(ErrorCode::BackendUnavailable)
+        );
+        assert_eq!(
+            pacman_updates_fixture("", "error: invalid or corrupted database\n", 1)
+                .await
+                .err()
+                .map(|error| error.code),
+            Some(ErrorCode::BackendFailure)
+        );
+        assert_eq!(
+            pacman_updates_fixture(
+                "bash 5.3-1 -> 5.4-1\n",
+                "warning: database file for 'core' does not exist (use '-Sy' to download)\n",
+                0
+            )
+            .await
+            .err()
+            .map(|error| error.code),
+            Some(ErrorCode::BackendUnavailable)
+        );
+        assert_eq!(
+            pacman_updates_fixture(
+                "",
+                "warning: database file for 'core' does not exist (use '-Sy' to download)\nerror: database 'extra' is invalid or corrupted\n",
+                1
+            )
+            .await
+            .err()
+            .map(|error| error.code),
+            Some(ErrorCode::BackendFailure)
+        );
+        assert_eq!(pacman_updates_fixture("", "", 0).await?, "");
+        assert_eq!(
+            pacman_updates_fixture("update row\n", "warning: unexpected\n", 0)
+                .await
+                .err()
+                .map(|error| error.code),
+            Some(ErrorCode::BackendFailure)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upgrade_preview_exit_statuses_and_stderr_are_strict() {
+        assert_eq!(preview_fixture("plan", "", 0).await.as_deref(), Ok("plan"));
+        for (status, expected) in [
+            (20, ErrorCode::Busy),
+            (21, ErrorCode::BackendUnavailable),
+            (22, ErrorCode::ResolutionFailed),
+            (23, ErrorCode::BackendFailure),
+            (24, ErrorCode::BackendFailure),
+        ] {
+            assert_eq!(
+                preview_fixture("", "", status)
+                    .await
+                    .err()
+                    .map(|error| error.code),
+                Some(expected),
+                "unexpected mapping for helper exit {status}"
+            );
+        }
+        for (stdout, stderr, status) in [("plan", "warning", 0), ("", "diagnostic", 22)] {
+            assert_eq!(
+                preview_fixture(stdout, stderr, status)
+                    .await
+                    .err()
+                    .map(|error| error.code),
+                Some(ErrorCode::BackendFailure)
+            );
+        }
     }
 
     #[tokio::test]
@@ -230,12 +368,219 @@ mod tests {
         }
         Ok(())
     }
+
+    fn delegated_cgroup_fixture_root() -> Option<PathBuf> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let effective_uid = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Uid:"))?
+            .split_whitespace()
+            .nth(1)?
+            .parse::<u32>()
+            .ok()?;
+        if effective_uid == 0 {
+            return None;
+        }
+        let command_line = std::fs::read_to_string("/proc/cmdline").ok()?;
+        if !command_line
+            .split_ascii_whitespace()
+            .any(|argument| argument == "waffle.backend-cgroup=1")
+        {
+            return None;
+        }
+        let own_cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let cgroup_path = own_cgroups
+            .lines()
+            .find_map(|line| line.strip_prefix("0::"))?;
+        let relative = Path::new(cgroup_path).strip_prefix("/").ok()?;
+        let mount = Path::new("/sys/fs/cgroup").canonicalize().ok()?;
+        let current = mount.join(relative).canonicalize().ok()?;
+        if current.file_name()? != "waffle-backend-cgroup-test.service"
+            || current == mount
+            || !current.starts_with(&mount)
+            || ![
+                "cgroup.controllers",
+                "cgroup.procs",
+                "cgroup.events",
+                "cgroup.kill",
+            ]
+            .iter()
+            .all(|interface| current.join(interface).is_file())
+        {
+            return None;
+        }
+        Some(current)
+    }
+
+    fn backend_cgroup_children(parent: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let own_prefix = format!("waffle-backend-{}-", std::process::id());
+        let mut children = std::fs::read_dir(parent)?
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&own_prefix))
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        children.sort();
+        Ok(children)
+    }
+
+    async fn recorded_descendant_pid(record: &Path) -> std::io::Result<u32> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(record)
+                    && let Ok(pid) = text.trim().parse::<u32>()
+                {
+                    return Ok(pid);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "descendant did not start")
+        })?
+    }
+
+    async fn assert_pid_stopped(pid: u32) -> std::io::Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                // A zombie has exited and can only be reaped by its new parent.
+                let running =
+                    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                        stat.rsplit_once(") ")
+                            .is_some_and(|(_, state)| !state.starts_with('Z'))
+                    });
+                if !running {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "descendant stayed alive"))
+    }
+
+    fn fixture_args(mode: &str, record: &Path) -> Vec<String> {
+        const SCRIPT: &str = r#"
+mode=$1
+record=$2
+/usr/bin/setsid /bin/sh -c 'printf "%s\n" "$$" > "$1"; exec /usr/bin/sleep 30' waffle-cgroup-descendant "$record" </dev/null >/dev/null 2>&1 &
+i=0
+while [ ! -s "$record" ] && [ "$i" -lt 100 ]; do
+    /usr/bin/sleep 0.01
+    i=$((i + 1))
+done
+[ -s "$record" ] || exit 91
+case "$mode" in
+    success) exit 0 ;;
+    timeout|cancel) exec /usr/bin/sleep 30 ;;
+    overflow) exec /usr/bin/head -c 4194305 /dev/zero ;;
+esac
+"#;
+        vec![
+            "-c".into(),
+            SCRIPT.into(),
+            "waffle-cgroup-fixture".into(),
+            mode.into(),
+            record.to_string_lossy().into_owned(),
+        ]
+    }
+
+    async fn run_cgroup_fixture(
+        parent: &Path,
+        mode: &str,
+        record: &Path,
+        timeout: Duration,
+    ) -> Result<std::process::Output> {
+        supervise_process_in_cgroup(
+            Path::new("/bin/sh"),
+            &fixture_args(mode, record),
+            timeout,
+            BackendEnvironment::PackageTools,
+            parent,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the delegated cgroup-v2 VM fixture"]
+    async fn delegated_cgroup_stops_detached_backend_descendants()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let parent = delegated_cgroup_fixture_root().ok_or(
+            "required VM gate failed: expected non-root UID, exact boot marker, and delegated unit cgroup",
+        )?;
+        let original_children = backend_cgroup_children(&parent)?;
+        assert!(
+            original_children.is_empty(),
+            "the test unit already contains an owned-looking backend cgroup"
+        );
+        let temporary = tempfile::tempdir()?;
+
+        for (mode, timeout, expected_code) in [
+            ("success", Duration::from_secs(10), None),
+            ("timeout", Duration::from_secs(2), Some(ErrorCode::Timeout)),
+            (
+                "overflow",
+                Duration::from_secs(10),
+                Some(ErrorCode::BackendFailure),
+            ),
+        ] {
+            let record = temporary.path().join(format!("{mode}.pid"));
+            let output = run_cgroup_fixture(&parent, mode, &record, timeout).await;
+            let pid = recorded_descendant_pid(&record).await?;
+            match expected_code {
+                None => assert!(output?.status.success()),
+                Some(code) => assert_eq!(output.err().map(|error| error.code), Some(code)),
+            }
+            assert_pid_stopped(pid).await?;
+            assert_eq!(
+                backend_cgroup_children(&parent)?,
+                original_children,
+                "a per-command cgroup remained after the {mode} path"
+            );
+            println!("delegated cgroup fixture verified mode={mode} pid={pid}");
+        }
+
+        let record = temporary.path().join("cancel.pid");
+        let cancel_parent = parent.clone();
+        let cancel_record = record.clone();
+        let task = tokio::spawn(async move {
+            run_cgroup_fixture(
+                &cancel_parent,
+                "cancel",
+                &cancel_record,
+                Duration::from_secs(20),
+            )
+            .await
+        });
+        let pid = recorded_descendant_pid(&record).await?;
+        task.abort();
+        assert!(task.await.is_err_and(|error| error.is_cancelled()));
+        assert_pid_stopped(pid).await?;
+        assert_eq!(
+            backend_cgroup_children(&parent)?,
+            original_children,
+            "a per-command cgroup remained after cancellation"
+        );
+        println!("delegated cgroup fixture verified mode=cancel pid={pid}");
+        println!("delegated_cgroup_stops_detached_backend_descendants: PASS");
+        Ok(())
+    }
 }
 
 /// Injectable boundary for fixture testing without executing native tools.
 pub trait CommandRunner: Send + Sync {
     /// Run one allowlisted command. Implementations must never invoke a shell.
     fn run(&self, command: ReadCommand) -> Task<'_, String>;
+
+    /// Run the separately-built complete-upgrade resolver, with no caller input.
+    fn run_upgrade_preview(&self) -> Task<'_, String> {
+        Box::pin(async {
+            Err(WaffleError::new(
+                ErrorCode::BackendUnavailable,
+                "The upgrade preview helper is unavailable.",
+            ))
+        })
+    }
 }
 
 /// Native runner, disabled outside Linux.
@@ -248,12 +593,16 @@ pub struct NativeRunner {
 /// Cancellation drops this guard before Tokio drops/reaps the leader. Detached
 /// descendants that deliberately leave the group require cgroup supervision.
 #[cfg(target_os = "linux")]
-struct BackendProcess(tokio::process::Child);
+struct BackendProcess {
+    child: tokio::process::Child,
+    #[cfg(test)]
+    cgroup: Option<cgroup::CgroupScope>,
+}
 
 #[cfg(target_os = "linux")]
 impl BackendProcess {
     fn kill_group(&self) {
-        if let Some(id) = self.0.id()
+        if let Some(id) = self.child.id()
             && let Ok(id) = i32::try_from(id)
         {
             let _ = nix::sys::signal::killpg(
@@ -262,12 +611,24 @@ impl BackendProcess {
             );
         }
     }
+
+    #[cfg(test)]
+    fn cleanup_cgroup(&mut self) -> std::io::Result<()> {
+        if let Some(cgroup) = self.cgroup.take() {
+            let mut cgroup = cgroup;
+            cgroup.cleanup()
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for BackendProcess {
     fn drop(&mut self) {
         self.kill_group();
+        #[cfg(test)]
+        let _ = self.cleanup_cgroup();
     }
 }
 
@@ -277,11 +638,7 @@ impl CommandRunner for NativeRunner {
             let (program, args) = command.invocation()?;
             #[cfg(target_os = "linux")]
             {
-                let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-                if !release
-                    .lines()
-                    .any(|line| line == "ID=arch" || line == "ID=\"arch\"")
-                {
+                if !arch_host_available() {
                     return Err(WaffleError::new(
                         ErrorCode::BackendUnavailable,
                         "Native package adapters are enabled only on Arch Linux.",
@@ -299,36 +656,192 @@ impl CommandRunner for NativeRunner {
             }
         })
     }
+
+    fn run_upgrade_preview(&self) -> Task<'_, String> {
+        Box::pin(async move {
+            #[cfg(target_os = "linux")]
+            {
+                if !arch_host_available() {
+                    return Err(WaffleError::new(
+                        ErrorCode::BackendUnavailable,
+                        "The native upgrade preview is enabled only on Arch Linux.",
+                    ));
+                }
+                let program = preview_helper_path()?;
+                run_preview_process(&program, &[], self.timeout).await
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                Err(WaffleError::new(
+                    ErrorCode::BackendUnavailable,
+                    "The native upgrade preview requires an Arch Linux development VM.",
+                ))
+            }
+        })
+    }
 }
 
 #[cfg(target_os = "linux")]
-async fn run_process(
-    program: &str,
+fn arch_host_available() -> bool {
+    std::fs::read_to_string("/etc/os-release")
+        .unwrap_or_default()
+        .lines()
+        .any(|line| line == "ID=arch" || line == "ID=\"arch\"")
+}
+
+#[cfg(target_os = "linux")]
+fn preview_helper_path() -> Result<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    if let Some(executable) = executable.as_ref()
+        && executable.file_name().is_some_and(|name| name == "waffled")
+    {
+        let directory = executable.parent().ok_or_else(preview_helper_unavailable)?;
+        let sibling = directory.join("waffle-upgrade-preview");
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+        // A packaged daemon must never fall back to a helper embedded from a
+        // builder's OUT_DIR, which may remain writable by a different user.
+        if executable == Path::new("/usr/bin/waffled") {
+            return Err(preview_helper_unavailable());
+        }
+    }
+
+    option_env!("WAFFLE_BUILT_PREVIEW_HELPER")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .ok_or_else(preview_helper_unavailable)
+}
+
+#[cfg(target_os = "linux")]
+fn preview_helper_unavailable() -> WaffleError {
+    WaffleError::new(
+        ErrorCode::BackendUnavailable,
+        "The native upgrade preview helper is unavailable.",
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum BackendEnvironment {
+    PackageTools,
+    UpgradePreview,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[derive(Clone, Copy)]
+enum ProcessPlacement<'a> {
+    Native,
+    DelegatedCgroup(&'a Path),
+}
+
+#[cfg(target_os = "linux")]
+async fn supervise_process(
+    program: &Path,
     args: &[String],
-    operation: &ReadCommand,
     timeout: std::time::Duration,
-) -> Result<String> {
+    environment: BackendEnvironment,
+) -> Result<std::process::Output> {
+    #[cfg(test)]
+    {
+        supervise_process_with_placement(
+            program,
+            args,
+            timeout,
+            environment,
+            ProcessPlacement::Native,
+        )
+        .await
+    }
+    #[cfg(not(test))]
+    {
+        supervise_process_with_placement(program, args, timeout, environment).await
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn supervise_process_with_placement(
+    program: &Path,
+    args: &[String],
+    timeout: std::time::Duration,
+    environment: BackendEnvironment,
+    #[cfg(test)] placement: ProcessPlacement<'_>,
+) -> Result<std::process::Output> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
-    let mut command = tokio::process::Command::new(program);
+    let (stdout_limit, spawn_message, timeout_message) = match environment {
+        BackendEnvironment::PackageTools => (
+            4 * 1024 * 1024,
+            "Cannot start the package source tool.",
+            "The package source took too long to respond.",
+        ),
+        BackendEnvironment::UpgradePreview => (
+            1024 * 1024,
+            "Cannot start the upgrade preview helper.",
+            "The package resolver took too long to respond.",
+        ),
+    };
+    #[cfg(test)]
+    let cgroup = match placement {
+        ProcessPlacement::Native => None,
+        ProcessPlacement::DelegatedCgroup(parent) => {
+            Some(cgroup::CgroupScope::create(parent).map_err(|_| {
+                WaffleError::new(
+                    ErrorCode::BackendUnavailable,
+                    "The delegated backend cgroup could not be created.",
+                )
+            })?)
+        }
+    };
+
+    #[cfg(test)]
+    let mut command = if let Some(scope) = cgroup.as_ref() {
+        use std::ffi::OsString;
+
+        let mut launcher_args = vec![
+            OsString::from("-c"),
+            OsString::from(
+                "printf '%s\\n' \"$$\" > \"$1/cgroup.procs\" || exit 125; shift; exec \"$@\"",
+            ),
+            OsString::from("waffle-cgroup-launcher"),
+            scope.directory().as_os_str().to_os_string(),
+            program.as_os_str().to_os_string(),
+        ];
+        launcher_args.extend(args.iter().map(|arg| OsString::from(arg.as_str())));
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(launcher_args);
+        command
+    } else {
+        let mut command = tokio::process::Command::new(program);
+        command.args(args);
+        command
+    };
+
+    #[cfg(not(test))]
+    let mut command = {
+        let mut command = tokio::process::Command::new(program);
+        command.args(args);
+        command
+    };
     command
-        .args(args)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    for name in [
-        "HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
+    if matches!(environment, BackendEnvironment::PackageTools) {
+        command.env("PATH", "/usr/bin:/bin");
+        for name in [
+            "HOME",
+            "XDG_RUNTIME_DIR",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
         }
     }
     let child = command.spawn().map_err(|error| {
@@ -337,11 +850,23 @@ async fn run_process(
         } else {
             ErrorCode::BackendFailure
         };
-        WaffleError::new(code, "Cannot start the package source tool.")
+        WaffleError::new(code, spawn_message)
     })?;
-    let mut process = BackendProcess(child);
-    let stdout = process.0.stdout.take().ok_or_else(crate::backend_failure)?;
-    let stderr = process.0.stderr.take().ok_or_else(crate::backend_failure)?;
+    let mut process = BackendProcess {
+        child,
+        #[cfg(test)]
+        cgroup,
+    };
+    let stdout = process
+        .child
+        .stdout
+        .take()
+        .ok_or_else(crate::backend_failure)?;
+    let stderr = process
+        .child
+        .stderr
+        .take()
+        .ok_or_else(crate::backend_failure)?;
     async fn bounded<R: tokio::io::AsyncRead + Unpin>(reader: R, limit: u64) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         reader
@@ -356,37 +881,171 @@ async fn run_process(
     }
     let result = tokio::time::timeout(timeout, async {
         let (stdout, stderr) =
-            tokio::try_join!(bounded(stdout, 4 * 1024 * 1024), bounded(stderr, 65536))?;
+            tokio::try_join!(bounded(stdout, stdout_limit), bounded(stderr, 65_536))?;
         let status = process
-            .0
+            .child
             .wait()
             .await
             .map_err(|_| crate::backend_failure())?;
-        // pacman reports no search matches with exit 1. Do not hide other errors.
-        let empty_search = matches!(operation, ReadCommand::PacmanSearch { .. })
-            && status.code() == Some(1)
-            && stdout.is_empty()
-            && stderr.is_empty();
-        if !status.success() && !empty_search {
-            return Err(crate::backend_failure());
-        }
-        String::from_utf8(stdout).map_err(|_| crate::backend_failure())
+        Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
     })
     .await;
     match result {
-        Ok(Ok(output)) => Ok(output),
+        Ok(Ok(output)) => {
+            #[cfg(test)]
+            if process.cleanup_cgroup().is_err() {
+                return Err(WaffleError::new(
+                    ErrorCode::BackendFailure,
+                    "The delegated backend cgroup could not be cleaned up.",
+                ));
+            }
+            Ok(output)
+        }
         outcome => {
             process.kill_group();
-            let _ = process.0.kill().await;
-            let _ = process.0.wait().await;
+            #[cfg(test)]
+            let cleanup_error = process.cleanup_cgroup().err();
+            let _ = process.child.kill().await;
+            let _ = process.child.wait().await;
+            #[cfg(test)]
+            if cleanup_error.is_some() {
+                return Err(WaffleError::new(
+                    ErrorCode::BackendFailure,
+                    "The delegated backend cgroup could not be cleaned up.",
+                ));
+            }
             match outcome {
                 Ok(Err(error)) => Err(error),
-                Err(_) => Err(WaffleError::new(
-                    ErrorCode::Timeout,
-                    "The package source took too long to respond.",
-                )),
+                Err(_) => Err(WaffleError::new(ErrorCode::Timeout, timeout_message)),
                 Ok(Ok(_)) => unreachable!(),
             }
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+async fn supervise_process_in_cgroup(
+    program: &Path,
+    args: &[String],
+    timeout: std::time::Duration,
+    environment: BackendEnvironment,
+    delegated_parent: &Path,
+) -> Result<std::process::Output> {
+    supervise_process_with_placement(
+        program,
+        args,
+        timeout,
+        environment,
+        ProcessPlacement::DelegatedCgroup(delegated_parent),
+    )
+    .await
+}
+
+#[cfg(target_os = "linux")]
+async fn run_preview_process(
+    program: &Path,
+    args: &[String],
+    timeout: std::time::Duration,
+) -> Result<String> {
+    let output =
+        supervise_process(program, args, timeout, BackendEnvironment::UpgradePreview).await?;
+    if !output.stderr.is_empty() {
+        return Err(crate::backend_failure());
+    }
+    match output.status.code() {
+        Some(0) => String::from_utf8(output.stdout).map_err(|_| crate::backend_failure()),
+        Some(20) => Err(WaffleError::new(
+            ErrorCode::Busy,
+            "The package resolver is busy. Try again shortly.",
+        )),
+        Some(21) => Err(WaffleError::new(
+            ErrorCode::BackendUnavailable,
+            "Cached package metadata is unavailable.",
+        )),
+        Some(22) => Err(WaffleError::new(
+            ErrorCode::ResolutionFailed,
+            "A complete upgrade plan could not be resolved.",
+        )),
+        _ => Err(crate::backend_failure()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn run_process(
+    program: &str,
+    args: &[String],
+    operation: &ReadCommand,
+    timeout: std::time::Duration,
+) -> Result<String> {
+    let output = supervise_process(
+        Path::new(program),
+        args,
+        timeout,
+        BackendEnvironment::PackageTools,
+    )
+    .await?;
+    let std::process::Output {
+        status,
+        stdout,
+        stderr,
+    } = output;
+    // pacman reports no search matches with exit 1. Do not hide other errors.
+    let empty_search = matches!(operation, ReadCommand::PacmanSearch { .. })
+        && status.code() == Some(1)
+        && stdout.is_empty()
+        && stderr.is_empty();
+    // pacman -Qu also uses exit 1 for an empty result set. Missing cached
+    // repositories produce stderr diagnostics instead and remain errors.
+    let empty_updates = matches!(operation, ReadCommand::PacmanUpdates)
+        && status.code() == Some(1)
+        && stdout.is_empty()
+        && stderr.is_empty();
+    if matches!(operation, ReadCommand::PacmanUpdates) && !stderr.is_empty() {
+        if pacman_updates_unavailable_diagnostics(&stderr) {
+            return Err(WaffleError::new(
+                ErrorCode::BackendUnavailable,
+                "Pacman repository data is unavailable.",
+            ));
+        }
+        return Err(crate::backend_failure());
+    }
+    if !status.success() && !empty_search && !empty_updates {
+        return Err(crate::backend_failure());
+    }
+    String::from_utf8(stdout).map_err(|_| crate::backend_failure())
+}
+
+#[cfg(target_os = "linux")]
+fn pacman_updates_unavailable_diagnostics(stderr: &[u8]) -> bool {
+    let Ok(stderr) = std::str::from_utf8(stderr) else {
+        return false;
+    };
+    let mut lines = stderr.lines();
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    std::iter::once(first).chain(lines).all(|line| {
+        line == "error: no usable package repositories configured."
+            || missing_sync_database_warning(line)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn missing_sync_database_warning(line: &str) -> bool {
+    const PREFIX: &str = "warning: database file for '";
+    const SUFFIX: &str = "' does not exist (use '-Sy' to download)";
+    let Some(repository) = line
+        .strip_prefix(PREFIX)
+        .and_then(|line| line.strip_suffix(SUFFIX))
+    else {
+        return false;
+    };
+    !repository.is_empty()
+        && !repository
+            .chars()
+            .any(|character| character == '\'' || character.is_control())
 }

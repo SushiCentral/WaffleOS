@@ -54,6 +54,21 @@ impl Service {
                 architecture: std::env::consts::ARCH.into(),
                 version: VERSION.into(),
             }),
+            Operation::Installed {} => self
+                .engine
+                .installed()
+                .await
+                .map(|results| Data::Installed { results }),
+            Operation::Updates {} => self
+                .engine
+                .updates()
+                .await
+                .map(|results| Data::Updates { results }),
+            Operation::UpgradePreview {} => self
+                .engine
+                .upgrade_preview()
+                .await
+                .map(|preview| Data::UpgradePreview { preview }),
             Operation::Search { query } => self
                 .engine
                 .search(&query)
