@@ -4,6 +4,14 @@
 
 #[path = "flatpak_vm/adapter.rs"]
 mod adapter;
+#[path = "flatpak_vm/boundaries.rs"]
+mod boundaries;
+#[path = "flatpak_vm/protocol.rs"]
+mod protocol;
+#[path = "flatpak_vm/transport.rs"]
+mod transport;
+use protocol::{Command, Failure};
+use transport::{Client, TestServer};
 
 use adapter::{UserFlatpak, fixture};
 use nix::unistd::geteuid;
@@ -49,52 +57,56 @@ fn journal() -> waffle_transactions::Result<FileJournal> {
     FileJournal::open(Path::new("/home/waffle/flatpak-http-test/journal"))
 }
 
-async fn settle(
-    coordinator: &Coordinator,
-    id: TransactionId,
-) -> waffle_transactions::Result<Record> {
+fn listen(journal: impl Journal + 'static) -> Result<TestServer, Failure> {
+    let coordinator = Coordinator::open(Arc::new(UserFlatpak), Box::new(journal))?;
+    TestServer::start(Path::new("/home/waffle/flatpak-http-test/run"), coordinator)
+        .map_err(|_| Failure::Transport)
+}
+
+async fn settle(coordinator: &Client, id: TransactionId) -> Result<Record, Failure> {
     tokio::time::timeout(Duration::from_secs(95), async {
         loop {
-            let record = coordinator.status(id)?;
-            if !matches!(record.state, State::Validating | State::Executing) {
+            let record = coordinator.status(id).await?;
+            if !matches!(
+                record.state,
+                State::Approved | State::Validating | State::Executing
+            ) {
                 return Ok(record);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(180)).await;
         }
     })
     .await
-    .map_err(|_| Error::Busy)?
+    .map_err(|_| Failure::Busy)?
 }
 
-async fn execute(
-    coordinator: &Arc<Coordinator>,
-    review: &Record,
-) -> waffle_transactions::Result<Record> {
-    coordinator.approve(review.id, review.revision)?;
-    let start = coordinator.execute(review.id, review.revision)?;
+async fn execute(coordinator: &Client, review: &Record) -> Result<Record, Failure> {
+    coordinator.approve(review.id, review.revision).await?;
+    let start = coordinator.execute(review.id, review.revision).await?;
     assert_eq!(start.state, State::Validating);
     settle(coordinator, review.id).await
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable offline Flatpak guest and a fresh private test account"]
-async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
+async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
     assert_eq!(geteuid().as_raw(), 10001);
-    let args = std::fs::read_to_string("/proc/cmdline").map_err(|_| Error::Unsupported)?;
+    let args = std::fs::read_to_string("/proc/cmdline").map_err(|_| Failure::Unsupported)?;
     let marked = |marker: &str| args.split_whitespace().any(|a| a == marker);
     assert!(
         (marked("waffle.validation=1") && marked("waffle.flatpak-test=1"))
             || (Path::new("/.dockerenv").is_file()
                 && std::env::var("WAFFLE_DISPOSABLE_FLATPAK_TESTS").as_deref() == Ok("1"))
     );
-    let read = async |what| fixture(what).await.map_err(|_| Error::Planning);
+    let read = async |what| fixture(what).await.map_err(|_| Failure::Planning);
     assert!(read("inventory").await?.is_empty());
-    let service = Coordinator::open(Arc::new(UserFlatpak), Box::new(LostCompletion(journal()?)))?;
+    let server = listen(LostCompletion(journal()?))?;
+    let service = &server.client;
     let mut wrong = intent(Action::Install);
     wrong.scope = InstallationScope::System;
     assert_eq!(
         service.prepare("system", wrong).await,
-        Err(Error::Unsupported)
+        Err(Failure::Unsupported)
     );
 
     let install = service.prepare("install", intent(Action::Install)).await?;
@@ -114,7 +126,10 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
         application.permissions_after,
         ["Context.shared=ipc", "Context.sockets=wayland"]
     );
-    assert_eq!(service.execute(install.id, 1), Err(Error::InvalidState));
+    assert_eq!(
+        service.execute(install.id, 1).await,
+        Err(Failure::InvalidState)
+    );
     assert!(read("inventory").await?.is_empty());
     // The worker must independently compare every operation at ready.
     let mut altered = install.plan.clone();
@@ -127,9 +142,22 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
         Some(Effect::Unchanged)
     );
     assert!(read("inventory").await?.is_empty());
-    let result = execute(&service, &install).await?;
+    service.approve(install.id, 1).await?;
+    service
+        .disconnect(Command::Execute {
+            id: install.id,
+            revision: 1,
+        })
+        .await
+        .map_err(|_| Failure::Transport)?;
+    let result = settle(service, install.id).await?;
+    assert_eq!(
+        service.prepare("install", intent(Action::Install)).await?,
+        result
+    );
+    println!("phase: client-reconnected");
     assert_eq!(result.state, State::Succeeded);
-    assert_eq!(service.execute(install.id, 1)?, result);
+    assert_eq!(service.execute(install.id, 1).await?, result);
     let before = read("inventory").await?;
     assert_eq!(before.len(), 2);
     assert_eq!(Some(&before[APP].0), application.to_commit.as_ref());
@@ -139,7 +167,7 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
     assert_eq!(read("two").await?, before);
     let update = service.prepare("update", intent(Action::Update)).await?;
     assert_eq!(read("three").await?, before);
-    let changed = execute(&service, &update).await?;
+    let changed = execute(service, &update).await?;
     assert_eq!(changed.state, State::AwaitingReview);
     assert_eq!(changed.revision, 2);
     assert_eq!(changed.plan.changes.len(), 1);
@@ -155,7 +183,7 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
             .iter()
             .any(|p| p == "Context.shared=network")
     );
-    assert_eq!(service.approve(update.id, 1), Err(Error::Conflict));
+    assert_eq!(service.approve(update.id, 1).await, Err(Failure::Conflict));
     assert!(
         matches!(UserFlatpak.apply(&update.plan).await, ApplyOutcome::Changed(ref p) if *p == changed.plan)
     );
@@ -163,13 +191,13 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
     // A real HTTP 404 on a payload happens after resolution and approval.
     // Never retry automatically or infer rollback from a failed transfer.
     assert_eq!(read("block").await?, before);
-    let failed = execute(&service, &changed).await?;
+    let failed = execute(service, &changed).await?;
     assert!(matches!(failed.state, State::OutcomeUnknown { .. }));
     assert_eq!(
         service
             .prepare("fresh-update", intent(Action::Update))
             .await,
-        Err(Error::ReconciliationRequired)
+        Err(Failure::ReconciliationRequired)
     );
     assert_eq!(read("unblock").await?, before);
     let verified = service.reconcile(changed.id).await?;
@@ -179,7 +207,10 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
             effect: Effect::Unchanged
         }
     );
-    assert_eq!(service.execute(changed.id, changed.revision)?, verified);
+    assert_eq!(
+        service.execute(changed.id, changed.revision).await?,
+        verified
+    );
     println!("phase: failed-download");
 
     let fresh = service
@@ -187,7 +218,7 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
         .await?;
     assert_eq!(fresh.state, State::AwaitingReview);
     assert_eq!(fresh.plan, changed.plan);
-    assert_eq!(execute(&service, &fresh).await?.state, State::Succeeded);
+    assert_eq!(execute(service, &fresh).await?.state, State::Succeeded);
     let after = read("inventory").await?;
     assert_eq!(Some(&after[APP].0), replacement.to_commit.as_ref());
     assert_eq!(after[APP].1, replacement.permissions_after);
@@ -198,16 +229,17 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
     let removal = service.prepare("remove", intent(Action::Remove)).await?;
     assert_eq!(removal.plan.changes.len(), 1);
     assert_eq!(removal.plan.changes[0].from_commit, replacement.to_commit);
-    assert_eq!(execute(&service, &removal).await, Err(Error::Storage));
-    drop(service);
-    let reopened = Coordinator::open(Arc::new(UserFlatpak), Box::new(journal()?))?;
+    assert_eq!(execute(service, &removal).await, Err(Failure::Storage));
+    server.close().await.map_err(|_| Failure::Transport)?;
+    let server = listen(journal()?)?;
+    let reopened = &server.client;
     assert!(matches!(
-        reopened.status(removal.id)?.state,
+        reopened.status(removal.id).await?.state,
         State::OutcomeUnknown { .. }
     ));
     assert_eq!(
         reopened.prepare("retry", intent(Action::Install)).await,
-        Err(Error::ReconciliationRequired)
+        Err(Failure::ReconciliationRequired)
     );
     let remaining = read("inventory").await?;
     assert_eq!(remaining.len(), 1);
@@ -219,17 +251,19 @@ async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
             effect: Effect::Applied
         }
     );
-    assert_eq!(reopened.execute(removal.id, 1)?, verified);
-    drop(reopened);
-    let replay = Coordinator::open(Arc::new(UserFlatpak), Box::new(journal()?))?;
-    assert_eq!(replay.status(removal.id)?, verified);
+    assert_eq!(reopened.execute(removal.id, 1).await?, verified);
+    server.close().await.map_err(|_| Failure::Transport)?;
+    let server = listen(journal()?)?;
+    let replay = &server.client;
+    assert_eq!(replay.status(removal.id).await?, verified);
     let retry = replay.prepare("retry", intent(Action::Install)).await?;
     assert_eq!(retry.plan.changes.len(), 1);
     assert_eq!(
-        replay.cancel(retry.id, retry.revision)?.state,
+        replay.cancel(retry.id, retry.revision).await?.state,
         State::Cancelled
     );
     assert_eq!(read("inventory").await?, remaining);
+    server.close().await.map_err(|_| Failure::Transport)?;
     println!("phase: verified-removal");
     println!("phase: reconciled-journal");
     println!("signed_flatpak_lifecycle: PASS");

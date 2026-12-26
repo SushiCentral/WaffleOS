@@ -17,7 +17,7 @@ import validate_arch as native
 import validate_system as vm
 
 TEST = "signed_flatpak_lifecycle"
-PHASES = ("signed-install", "failed-download", "reapproved-update", "verified-removal", "reconciled-journal")
+PHASES = ("client-reconnected", "signed-install", "failed-download", "reapproved-update", "verified-removal", "reconciled-journal")
 
 
 def stage(tests: Path, workspace: Path) -> None:
