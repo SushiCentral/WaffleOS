@@ -4,8 +4,8 @@
 
 The outer runner provisions a private Arch root directory and an ext4 image file;
 QEMU runs without privileges, networking, shared directories or host disks. The
-guest installs/removes only the supplied local development package and enables
-only its disposable test user's service. This is not an installer or OS image.
+guest exercises the reviewed package or one explicitly selected test fixture.
+This is not an installer or OS image.
 """
 from __future__ import annotations
 
@@ -84,8 +84,9 @@ def stage_guest_executable(source: Path, destination: Path) -> None:
     )
 
 
-def cargo_test_executable(output: str, manifest: Path) -> Path:
-    """Select exactly the package-engine library test harness from Cargo JSON."""
+def cargo_test_executable(output: str, manifest: Path, *, target_name: str = "waffle_package_engine",
+                          target_kind: str = "lib") -> Path:
+    """Select one exact test artifact for a fixed guest test target."""
     manifest = manifest.resolve()
     executables: list[Path] = []
     for line in output.splitlines():
@@ -111,15 +112,15 @@ def cargo_test_executable(output: str, manifest: Path) -> Path:
         executable = message.get("executable")
         if (
             artifact_manifest == manifest
-            and target.get("name") == "waffle_package_engine"
-            and "lib" in kind
+            and target.get("name") == target_name
+            and kind == [target_kind]
             and target.get("test") is True
             and profile.get("test") is True
             and isinstance(executable, str)
             and executable
         ):
             executables.append(Path(executable))
-    native.require(len(executables) == 1, "Cargo did not produce exactly one package-engine library test executable.")
+    native.require(len(executables) == 1, "Cargo did not produce exactly one matching test executable.")
     return executables[0]
 
 
@@ -451,23 +452,16 @@ def outer(
     *,
     authorized_upgrade: bool = False,
     backend_cgroup: bool = False,
+    flatpak_transactions: bool = False,
 ) -> int:
     require_container()
-    native.require(
-        (
-            authorized_upgrade and not backend_cgroup and archive is None and upgrade is None
-        )
-        or (
-            backend_cgroup and not authorized_upgrade and archive is None and upgrade is None
-        )
-        or (
-            not authorized_upgrade and not backend_cgroup
-            and archive is not None and archive.is_file()
-            and archive.name.endswith(".pkg.tar.zst")
-        ),
-        "Select a local development package, the authorized-upgrade fixture, or the backend-cgroup fixture.",
-    )
-    native.require(not (authorized_upgrade and backend_cgroup), "Select only one special VM fixture.")
+    special = sum((authorized_upgrade, backend_cgroup, flatpak_transactions))
+    native.require(special <= 1, "Select only one special VM fixture.")
+    if special:
+        native.require(archive is None and upgrade is None, "Special fixtures use fixed sources.")
+    else:
+        native.require(archive is not None and archive.is_file() and archive.name.endswith(".pkg.tar.zst"),
+                       "Supply a local development package.")
     native.require(upgrade is None or (upgrade.is_file() and upgrade.name.endswith(".pkg.tar.zst")), "Supply a second local development package for upgrade testing.")
     # Keep downloads outside the test user's private home so pacman's separate
     # download UID can traverse the path without weakening home permissions.
@@ -478,7 +472,8 @@ def outer(
     print(f"VM evidence directory: {workspace}", flush=True)
     use_upgrade_template = authorized_upgrade or backend_cgroup
     checkpoint = ROOT / ".local" / (
-        "prepared-upgrade-vm-root.json" if use_upgrade_template else "prepared-vm-root.json"
+        "prepared-flatpak-vm-root.json" if flatpak_transactions
+        else "prepared-upgrade-vm-root.json" if use_upgrade_template else "prepared-vm-root.json"
     )
     if checkpoint.exists():
         native.require(not checkpoint.is_symlink() and checkpoint.stat().st_uid == 0 and not checkpoint.stat().st_mode & 0o022, "Unsafe prepared-root checkpoint.")
@@ -510,6 +505,8 @@ def outer(
         command(["pacman-key", "--init"])
         command(["pacman-key", "--populate", "archlinux"])
         packages = ["base", "linux", "python"]
+        if flatpak_transactions:
+            packages.extend(["flatpak", "python-gobject", "gnupg"])
         if use_upgrade_template:
             packages.extend(["sudo", "zstd"])
         command(["pacman", "--config", str(provision_config), "--root", str(rootfs), "--dbpath", str(rootfs / "var/lib/pacman"), "--cachedir", "/var/cache/pacman/pkg", "--gpgdir", "/etc/pacman.d/gnupg", "-Sy", "--noconfirm", *packages], timeout=900)
@@ -525,6 +522,9 @@ def outer(
         test_scripts.append("validate_authorized_upgrade_guest.py")
     for name in test_scripts:
         shutil.copyfile(ROOT / "scripts" / name, tests / name)
+    if flatpak_transactions:
+        import validate_flatpak_guest
+        validate_flatpak_guest.stage(tests, workspace)
     if authorized_upgrade:
         cargo_target = workspace / "cargo-target"
         cargo_target.mkdir(mode=0o700)
@@ -580,7 +580,8 @@ def outer(
         (tests / "upgrade.pkg.tar.sha256").write_text(hashlib.sha256(upgrade.read_bytes()).hexdigest() + "\n")
     unit_path = rootfs / "etc/systemd/system/waffle-validation.service"
     guest_mode = (
-        "--guest-authorized-upgrade" if authorized_upgrade
+        "--guest-flatpak-transactions" if flatpak_transactions
+        else "--guest-authorized-upgrade" if authorized_upgrade
         else "--guest-backend-cgroup" if backend_cgroup
         else "--guest --check-upgrade" if upgrade is not None
         else "--guest"
@@ -616,6 +617,8 @@ def outer(
         kernel_args += " waffle.upgrade-test=1"
     if backend_cgroup:
         kernel_args += " waffle.backend-cgroup=1"
+    if flatpak_transactions:
+        kernel_args += " waffle.flatpak-test=1"
     with (workspace / "serial.log").open("wb") as log:
         result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "1024", "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
     serial = (workspace / "serial.log").read_text(errors="replace")
@@ -633,6 +636,8 @@ def main() -> int:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--guest", action="store_true")
     target.add_argument("--guest-authorized-upgrade", action="store_true", help=argparse.SUPPRESS)
+    target.add_argument("--guest-flatpak-transactions", action="store_true", help=argparse.SUPPRESS)
+    target.add_argument("--flatpak-transactions", action="store_true", help="Run the signed per-user Flatpak lifecycle in QEMU.")
     target.add_argument("--guest-backend-cgroup", action="store_true", help=argparse.SUPPRESS)
     target.add_argument("--authorized-upgrade", action="store_true", help="Run the upgrade fixture in an isolated QEMU guest.")
     target.add_argument("--backend-cgroup", action="store_true", help="Run the delegated-backend-cgroup test in an isolated QEMU guest.")
@@ -650,6 +655,12 @@ def main() -> int:
             if args.guest_authorized_upgrade:
                 return authorized_upgrade_guest()
             return outer(None, authorized_upgrade=True)
+        if args.guest_flatpak_transactions or args.flatpak_transactions:
+            native.require(args.upgrade is None, "Flatpak tests use fixed guest sources.")
+            if args.guest_flatpak_transactions:
+                import validate_flatpak_guest
+                return validate_flatpak_guest.guest()
+            return outer(None, flatpak_transactions=True)
         if args.guest_backend_cgroup:
             native.require(args.upgrade is None, "Backend-cgroup fixtures use fixed test sources.")
             return backend_cgroup_guest()

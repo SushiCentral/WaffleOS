@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Opt-in signed-domain lifecycle checks. No native worker is linked into Waffle.
+#![cfg(target_os = "linux")]
+
+#[path = "flatpak_vm/adapter.rs"]
+mod adapter;
+
+use adapter::{UserFlatpak, fixture};
+use nix::unistd::geteuid;
+use std::{path::Path, sync::Arc, time::Duration};
+use waffle_system_api::packages::{InstallationScope, PackageSource};
+use waffle_transactions::{
+    Action, ApplyOutcome, Backend, Coordinator, Effect, Error, Intent, Record, State,
+    TransactionId,
+    journal::{FileJournal, Journal},
+};
+
+const APP: &str = "app/org.example.WaffleTest/x86_64/stable";
+const RUNTIME: &str = "runtime/org.example.Platform/x86_64/1";
+
+fn intent(action: Action) -> Intent {
+    Intent {
+        source: PackageSource::Flatpak,
+        scope: InstallationScope::User,
+        id: APP[4..].into(),
+        remote: "waffle-fixture".into(),
+        action,
+    }
+}
+
+// Exercise the real disk journal up to but not including the final
+// acknowledgement of a successful removal. Simulate an I/O failure.
+struct LostCompletion(FileJournal);
+
+impl Journal for LostCompletion {
+    fn load(&mut self) -> waffle_transactions::Result<Vec<Record>> {
+        self.0.load()
+    }
+
+    fn append(&mut self, record: &Record) -> waffle_transactions::Result<()> {
+        if record.state == State::Succeeded && record.plan.intent.action == Action::Remove {
+            return Err(Error::Storage);
+        }
+        self.0.append(record)
+    }
+}
+
+fn journal() -> waffle_transactions::Result<FileJournal> {
+    FileJournal::open(Path::new("/home/waffle/flatpak-test/journal"))
+}
+
+async fn settle(
+    coordinator: &Coordinator,
+    id: TransactionId,
+) -> waffle_transactions::Result<Record> {
+    tokio::time::timeout(Duration::from_secs(95), async {
+        loop {
+            let record = coordinator.status(id)?;
+            if !matches!(record.state, State::Validating | State::Executing) {
+                return Ok(record);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| Error::Busy)?
+}
+
+async fn execute(
+    coordinator: &Arc<Coordinator>,
+    review: &Record,
+) -> waffle_transactions::Result<Record> {
+    coordinator.approve(review.id, review.revision)?;
+    let start = coordinator.execute(review.id, review.revision)?;
+    assert_eq!(start.state, State::Validating);
+    settle(coordinator, review.id).await
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable offline Flatpak guest and a fresh private test account"]
+async fn signed_flatpak_lifecycle() -> waffle_transactions::Result<()> {
+    assert_eq!(geteuid().as_raw(), 10001);
+    let args = std::fs::read_to_string("/proc/cmdline").map_err(|_| Error::Unsupported)?;
+    let marked = |marker: &str| args.split_whitespace().any(|a| a == marker);
+    assert!(
+        (marked("waffle.validation=1") && marked("waffle.flatpak-test=1"))
+            || (Path::new("/.dockerenv").is_file()
+                && std::env::var("WAFFLE_DISPOSABLE_FLATPAK_TESTS").as_deref() == Ok("1"))
+    );
+    let read = async |what| fixture(what).await.map_err(|_| Error::Planning);
+    assert!(read("inventory").await?.is_empty());
+    let service = Coordinator::open(Arc::new(UserFlatpak), Box::new(LostCompletion(journal()?)))?;
+    let mut wrong = intent(Action::Install);
+    wrong.scope = InstallationScope::System;
+    assert_eq!(
+        service.prepare("system", wrong).await,
+        Err(Error::Unsupported)
+    );
+
+    let install = service.prepare("install", intent(Action::Install)).await?;
+    assert_eq!(install.plan.changes.len(), 2);
+    let application = &install.plan.changes[0];
+    let runtime = &install.plan.changes[1];
+    assert_eq!(application.reference, APP);
+    assert_eq!(runtime.reference, RUNTIME);
+    assert!(
+        install
+            .plan
+            .changes
+            .iter()
+            .all(|c| c.download_bytes.is_some_and(|b| b > 0))
+    );
+    assert_eq!(
+        application.permissions_after,
+        ["Context.shared=ipc", "Context.sockets=wayland"]
+    );
+    assert_eq!(service.execute(install.id, 1), Err(Error::InvalidState));
+    assert!(read("inventory").await?.is_empty());
+    // The worker must independently compare every operation at ready.
+    let mut altered = install.plan.clone();
+    altered.changes.pop();
+    assert!(
+        matches!(UserFlatpak.apply(&altered).await, ApplyOutcome::Changed(ref p) if *p == install.plan)
+    );
+    assert_eq!(
+        UserFlatpak.verify(&install.plan).await,
+        Some(Effect::Unchanged)
+    );
+    assert!(read("inventory").await?.is_empty());
+    let result = execute(&service, &install).await?;
+    assert_eq!(result.state, State::Succeeded);
+    assert_eq!(service.execute(install.id, 1)?, result);
+    let before = read("inventory").await?;
+    assert_eq!(before.len(), 2);
+    assert_eq!(Some(&before[APP].0), application.to_commit.as_ref());
+    assert_eq!(Some(&before[RUNTIME].0), runtime.to_commit.as_ref());
+    println!("phase: signed-install");
+
+    assert_eq!(read("two").await?, before);
+    let update = service.prepare("update", intent(Action::Update)).await?;
+    assert_eq!(read("three").await?, before);
+    let changed = execute(&service, &update).await?;
+    assert_eq!(changed.state, State::AwaitingReview);
+    assert_eq!(changed.revision, 2);
+    assert_eq!(changed.plan.changes.len(), 1);
+    let replacement = &changed.plan.changes[0];
+    assert_ne!(replacement.to_commit, update.plan.changes[0].to_commit);
+    assert_eq!(
+        replacement.permissions_before,
+        application.permissions_after
+    );
+    assert!(
+        replacement
+            .permissions_after
+            .iter()
+            .any(|p| p == "Context.shared=network")
+    );
+    assert_eq!(service.approve(update.id, 1), Err(Error::Conflict));
+    assert!(
+        matches!(UserFlatpak.apply(&update.plan).await, ApplyOutcome::Changed(ref p) if *p == changed.plan)
+    );
+    assert_eq!(read("inventory").await?, before);
+    assert_eq!(execute(&service, &changed).await?.state, State::Succeeded);
+    let after = read("inventory").await?;
+    assert_eq!(Some(&after[APP].0), replacement.to_commit.as_ref());
+    assert_eq!(after[APP].1, replacement.permissions_after);
+    assert_eq!(after[RUNTIME], before[RUNTIME]);
+    assert_eq!(UserFlatpak.verify(&install.plan).await, None);
+    println!("phase: reapproved-update");
+
+    let removal = service.prepare("remove", intent(Action::Remove)).await?;
+    assert_eq!(removal.plan.changes.len(), 1);
+    assert_eq!(removal.plan.changes[0].from_commit, replacement.to_commit);
+    assert_eq!(execute(&service, &removal).await, Err(Error::Storage));
+    drop(service);
+    let reopened = Coordinator::open(Arc::new(UserFlatpak), Box::new(journal()?))?;
+    assert!(matches!(
+        reopened.status(removal.id)?.state,
+        State::OutcomeUnknown { .. }
+    ));
+    assert_eq!(
+        reopened.prepare("retry", intent(Action::Install)).await,
+        Err(Error::ReconciliationRequired)
+    );
+    let remaining = read("inventory").await?;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[RUNTIME], before[RUNTIME]);
+    let verified = reopened.reconcile(removal.id).await?;
+    assert_eq!(
+        verified.state,
+        State::Reconciled {
+            effect: Effect::Applied
+        }
+    );
+    assert_eq!(reopened.execute(removal.id, 1)?, verified);
+    drop(reopened);
+    let replay = Coordinator::open(Arc::new(UserFlatpak), Box::new(journal()?))?;
+    assert_eq!(replay.status(removal.id)?, verified);
+    let retry = replay.prepare("retry", intent(Action::Install)).await?;
+    assert_eq!(retry.plan.changes.len(), 1);
+    assert_eq!(
+        replay.cancel(retry.id, retry.revision)?.state,
+        State::Cancelled
+    );
+    assert_eq!(read("inventory").await?, remaining);
+    println!("phase: verified-removal");
+    println!("phase: reconciled-journal");
+    println!("signed_flatpak_lifecycle: PASS");
+    Ok(())
+}

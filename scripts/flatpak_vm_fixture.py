@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Build the private signed test repository as the ordinary VM account."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+# Only these two fixed, adjacent, root-staged test modules are needed in a VM.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from flatpak_vm import (APP, DATA, REMOTE, ROOT, RUNTIME, Adapter, boundary,
+                        environment, exclusive, keyfile_bytes, require, sha)
+
+
+def run(*args: str) -> str:
+    cmd = subprocess.run(args, capture_output=True, text=True, check=False, timeout=60)
+    require(cmd.returncode == 0, f"Fixture {args[0]} failed.")
+    return cmd.stdout
+
+
+def publish(version: str) -> None:
+    require(version in ("one", "two", "three"), "Unknown fixture version.")
+    repo = str(ROOT / "repo")
+    keys = str(ROOT / "keys")
+    if version == "one":
+        (ROOT / "keys").mkdir(mode=0o700)
+        run("gpg", "--homedir", keys, "--batch", "--passphrase", "", "--quick-generate-key",
+            "Waffle VM fixture <fixture@example.invalid>", "ed25519", "sign", "1d")
+    listing = run("gpg", "--homedir", keys, "--with-colons", "--list-keys")
+    fingerprint, = (row.split(":")[9] for row in listing.splitlines() if row.startswith("fpr:"))
+    signing = [f"--gpg-sign={fingerprint}", f"--gpg-homedir={keys}"]
+    app = ROOT / "app"
+    if version == "one":
+        runtime = ROOT / "platform"
+        for path in (runtime / "usr/bin", runtime / "files", runtime / "export",
+                     app / "files/bin", app / "export"):
+            path.mkdir(parents=True)
+        (runtime / "usr/bin/fixture").write_text("Waffle test runtime\n")
+        (runtime / "metadata").write_text(
+            f"[Runtime]\nname={RUNTIME.split('/')[1]}\nruntime={RUNTIME[8:]}\n"
+            "sdk=org.example.Sdk/x86_64/1\n")
+        run("flatpak", "build-export", "--runtime", "--arch=x86_64", *signing, repo, str(runtime), "1")
+    executable = app / "files/bin/waffle-test"
+    executable.write_text(f"#!/bin/sh\n# Version {version}\nexit 0\n")
+    executable.chmod(0o755)
+    shared = "ipc;network;" if version == "three" else "ipc;"
+    (app / "metadata").write_text(
+        f"[Application]\nname={APP.split('/')[1]}\nruntime={RUNTIME[8:]}\n"
+        "sdk=org.example.Sdk/x86_64/1\ncommand=waffle-test\n"
+        f"[Context]\nshared={shared}\nsockets=wayland;\n")
+    run("flatpak", "build-export", "--arch=x86_64", *signing, repo, str(app), "stable")
+    run("flatpak", "build-update-repo", *signing, repo)
+    if version == "one":
+        public = ROOT / "fixture.asc"
+        public.write_text(run("gpg", "--homedir", keys, "--armor", "--export", fingerprint))
+        run("flatpak", "--user", "remote-add", f"--gpg-import={public}", REMOTE, Path(repo).as_uri())
+        config = keyfile_bytes(DATA / "repo/config")
+        trusted = keyfile_bytes(DATA / f"repo/{REMOTE}.trustedkeys.gpg")
+        with (ROOT / "trusted-state").open("x") as state:
+            state.write(sha([hashlib.sha256(item).hexdigest() for item in (config, trusted)]))
+
+
+def main() -> None:
+    boundary()
+    require(len(sys.argv) == 2, "One fixture action required.")
+    action = sys.argv[1]
+    if action == "one":
+        ROOT.mkdir(mode=0o700)
+        for name in ("home", "config", "data", "cache", "run", "journal"):
+            (ROOT / name).mkdir(mode=0o700)
+    environment()
+    with exclusive():
+        if action != "inventory":
+            publish(action)
+        _, _, installed = Adapter().snapshot()
+        print(json.dumps(installed))
+
+
+if __name__ == "__main__":
+    main()

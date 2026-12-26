@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Narrow libflatpak transaction adapter for Waffle's isolated test account.
+
+Only a fixed signed fixture remote, app and runtime are supported. Configuration
+and publishing are separate fixture steps. No client-selected paths, commands
+or remote setup. This module is never loaded by the packaged daemon.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import sys
+
+APP = "app/org.example.WaffleTest/x86_64/stable"
+RUNTIME = "runtime/org.example.Platform/x86_64/1"
+REMOTE = "waffle-fixture"
+ROOT = Path("/home/waffle/flatpak-test")
+DATA = ROOT / "data/flatpak"
+MAX_PLAN = 65536
+ENV = {
+    "HOME": str(ROOT / "home"),
+    "XDG_CONFIG_HOME": str(ROOT / "config"),
+    "XDG_DATA_HOME": str(ROOT / "data"),
+    "XDG_CACHE_HOME": str(ROOT / "cache"),
+    "XDG_RUNTIME_DIR": str(ROOT / "run"),
+    "PATH": "/usr/bin",
+    "LC_ALL": "C.UTF-8",
+}
+
+
+class Refusal(Exception):
+    """Bounded fail-closed validation error."""
+
+
+def require(condition, message: str) -> None:
+    if not condition:
+        raise Refusal(message)
+
+
+def boundary() -> None:
+    require(sys.platform == "linux" and os.getuid() == os.geteuid() == 10001,
+            "Requires the ordinary fixture user.")
+    require({name for _, name in socket.if_nameindex()} == {"lo"}
+            and not Path("/var/run/docker.sock").exists(), "Requires isolated networking.")
+    args = set(Path("/proc/cmdline").read_text().split())
+    guest = {"waffle.validation=1", "waffle.flatpak-test=1"} <= args and Path(
+        "/proc/1/comm").read_text().strip() == "systemd"
+    container = (Path("/.dockerenv").is_file()
+                 and os.environ.get("WAFFLE_DISPOSABLE_FLATPAK_TESTS") == "1")
+    require(guest or container, "Disposable Flatpak fixture marker missing.")
+    home = ROOT.parent.lstat()
+    require(stat.S_ISDIR(home.st_mode) and home.st_uid == 10001
+            and not home.st_mode & 0o022 and ROOT.parent.resolve() == ROOT.parent,
+            "Unsafe fixture home.")
+
+
+def private(path: Path) -> None:
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 10001
+            and stat.S_IMODE(info.st_mode) == 0o700 and path.resolve() == path,
+            "Unsafe fixture directory.")
+
+
+def environment() -> None:
+    private(ROOT)
+    for name in ("home", "config", "data", "cache", "run", "journal"):
+        private(ROOT / name)
+    os.environ.clear()
+    os.environ.update(ENV)
+
+
+@contextmanager
+def exclusive():
+    """Serialize all Waffle fixture writers, including repository publication."""
+    import fcntl
+
+    fd = os.open(ROOT / "writer.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                and info.st_uid == 10001 and info.st_nlink == 1, "Unsafe writer lock.")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def request(action: str) -> dict:
+    require(action in ("install", "update", "remove"), "Unsupported action.")
+    return {"source": "flatpak", "scope": "user", "id": APP[4:],
+            "remote": REMOTE, "action": action}
+
+
+def validate(intent: dict) -> None:
+    require(type(intent) is dict and intent == request(intent.get("action")),
+            "Unsupported transaction intent.")
+
+
+def sha(value) -> str:
+    return hashlib.sha256(json.dumps(value, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+
+
+def commit(value: str) -> str:
+    require(type(value) is str and len(value) == 64
+            and all(c in "0123456789abcdef" for c in value), "Invalid commit.")
+    return value
+
+
+def keyfile_bytes(path: Path) -> bytes:
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 10001 and info.st_nlink == 1
+            and not info.st_mode & 0o022 and 0 < info.st_size <= MAX_PLAN
+            and path.resolve() == path, "Unsafe repository data.")
+    return path.read_bytes()
+
+
+def permission_lines(metadata, reference: str) -> list[str]:
+    """Reject unknown groups and keys instead of hiding unsupported privileges."""
+    require(metadata is not None, "Metadata unavailable.")
+    kind = "Application" if reference == APP else "Runtime"
+    groups = metadata.get_groups()[0]
+    require(kind in groups and len(set(groups)) == len(groups)
+            and set(groups) <= {kind, "Context"}, "Unsupported metadata.")
+    expected = {"name": reference.split("/")[1], "runtime": RUNTIME[8:],
+                "sdk": "org.example.Sdk/x86_64/1"}
+    if reference == APP:
+        expected["command"] = "waffle-test"
+    keys = metadata.get_keys(kind)[0]
+    require(sorted(keys) == sorted(expected)
+            and all(metadata.get_value(kind, k) == v for k, v in expected.items()),
+            "Unexpected application or runtime metadata.")
+    permissions = []
+    if "Context" in groups:
+        require(reference == APP, "Unexpected runtime permissions.")
+        for key in metadata.get_keys("Context")[0]:
+            supported = {"shared": {"ipc", "network"}, "sockets": {"wayland"}}
+            require(key in supported, "Unsupported context entry.")
+            values = metadata.get_string_list("Context", key)
+            require(values and set(values) <= supported[key], "Unsupported permission.")
+            permissions.extend(f"Context.{key}={value}" for value in values)
+    require(len(set(permissions)) == len(permissions), "Duplicate permission.")
+    return sorted(permissions)
+
+
+def compare(plan: dict, trust: str, installed: dict) -> str | None:
+    """Match the *entire* before or after inventory, including untouched refs."""
+    before = dict(installed)
+    matches_old = matches_new = True
+    for change in plan["changes"]:
+        ref = change["reference"]
+        old = change["from_commit"]
+        new = change["to_commit"]
+        previous = None if old is None else [old, change["permissions_before"]]
+        desired = None if new is None else [new, change["permissions_after"]]
+        matches_old &= installed.get(ref) == previous
+        matches_new &= installed.get(ref) == desired
+        if previous is None:
+            before.pop(ref, None)
+        else:
+            before[ref] = previous
+    if sha([trust, before]) != plan["basis"]:
+        return None
+    if matches_new and not matches_old:
+        return "applied"
+    if matches_old and not matches_new:
+        return "unchanged"
+    return None
+
+
+class Adapter:
+    """Single-use resolver. The final decision happens in libflatpak's ready signal."""
+
+    def __init__(self):
+        import gi
+
+        gi.require_version("Flatpak", "1.0")
+        from gi.repository import Flatpak, GLib
+
+        self.f = Flatpak
+        self.glib = GLib
+        self.started = False
+        self.denied = False
+        self.plan = None
+        self.operations = []
+        self.downloads = {}
+
+    def snapshot(self):
+        installation = self.f.Installation.new_user()
+        require(installation.get_is_user() and installation.get_path().get_path() == str(DATA)
+                and DATA.resolve() == DATA, "Wrong installation.")
+        remotes = installation.list_remotes()
+        require(len(remotes) == 1 and remotes[0].get_name() == REMOTE
+                and not remotes[0].get_disabled() and remotes[0].get_gpg_verify()
+                and remotes[0].get_url() == (ROOT / "repo").as_uri()
+                and (ROOT / "repo").resolve() == ROOT / "repo", "Untrusted remote.")
+        config = keyfile_bytes(DATA / "repo/config")
+        settings = self.keyfile(config)
+        group = f'remote "{REMOTE}"'
+        require(settings.get_boolean(group, "gpg-verify")
+                and settings.get_boolean(group, "gpg-verify-summary")
+                and sorted(settings.get_keys(group)[0]) == ["gpg-verify", "gpg-verify-summary", "url"]
+                and set(settings.get_groups()[0]) == {"core", group}, "Unsupported remote settings.")
+        require(not os.path.lexists(DATA / "overrides"), "Overrides are unsupported.")
+        trusted = keyfile_bytes(DATA / f"repo/{REMOTE}.trustedkeys.gpg")
+        trust = sha([hashlib.sha256(item).hexdigest() for item in (config, trusted)])
+        require(keyfile_bytes(ROOT / "trusted-state") == trust.encode(), "Trust configuration changed.")
+        installed = {}
+        for item in installation.list_installed_refs():
+            ref = item.format_ref()
+            require(ref in (APP, RUNTIME) and item.get_origin() == REMOTE
+                    and ref not in installed and not item.get_subpaths(), "Unexpected installed ref.")
+            metadata = self.keyfile(item.load_metadata().get_data())
+            installed[ref] = [commit(item.get_commit()), permission_lines(metadata, ref)]
+        return installation, trust, installed
+
+    def keyfile(self, data: bytes):
+        require(0 < len(data) <= MAX_PLAN, "Metadata exceeds the fixture limit.")
+        ini = self.glib.KeyFile()
+        ini.load_from_data(data.decode("utf-8"), len(data), self.glib.KeyFileFlags.NONE)
+        return ini
+
+    def resolve(self, transaction, intent, trust, installed):
+        _, current_trust, current = self.snapshot()
+        require((current_trust, current) == (trust, installed), "State changed during resolution.")
+        types = self.f.TransactionOperationType
+        actions = {types.INSTALL: "install", types.UPDATE: "update", types.UNINSTALL: "remove"}
+        changes = {}
+        for op in transaction.get_operations():
+            ref = op.get_ref()
+            action = actions.get(op.get_operation_type())
+            require(ref in (APP, RUNTIME) and ref not in changes and action
+                    and op.get_remote() == REMOTE and not op.get_requires_authentication()
+                    and not op.get_subpaths() and not op.get_is_skipped(), "Unsupported operation.")
+            require(action == (intent["action"] if ref == APP else "install")
+                    and (ref == APP or intent["action"] == "install"),
+                    "Unexpected dependency operation.")
+            old, before = installed.get(ref, (None, []))
+            new, after = None, []
+            require((old is None) == (action == "install"), "Unexpected old state.")
+            if action != "remove":
+                new = commit(op.get_commit())
+                require(new != old, "No change.")
+                after = permission_lines(op.get_metadata(), ref)
+            else:
+                require(op.get_commit() == old, "Removal target changed.")
+            changes[ref] = {
+                "reference": ref, "remote": REMOTE, "action": action,
+                "from_commit": old, "to_commit": new, "download_bytes": op.get_download_size(),
+                "permissions_before": before, "permissions_after": after,
+            }
+        require(APP in changes and (intent["action"] == "remove" or RUNTIME in changes
+                or RUNTIME in installed), "Incomplete resolution.")
+        return {"intent": intent, "basis": sha([trust, installed]),
+                "changes": [changes[k] for k in sorted(changes)]}
+
+    def run(self, mode: str, payload: dict) -> dict:
+        require(mode in ("plan", "apply", "verify"), "Invalid operation.")
+        intent = payload if mode == "plan" else payload["intent"]
+        validate(intent)
+        installation, trust, installed = self.snapshot()
+        if mode == "verify":
+            return {"result": compare(payload, trust, installed) or "unknown"}
+        tx = self.f.Transaction.new_for_installation(installation)
+        tx.set_no_interaction(True)
+        tx.set_disable_related(True)
+        tx.set_include_unused_uninstall_ops(False)
+        tx.set_disable_auto_pin(True)
+
+        def deny(*_args):
+            self.denied = True
+            return False
+
+        def choose(_tx, ref, dependency, remotes):
+            if (ref, dependency, list(remotes)) == (APP, RUNTIME, [REMOTE]):
+                return 0
+            deny()
+            return -1
+
+        def ready(transaction):
+            try:
+                require(not self.denied and self.plan is None, "Invalid transaction.")
+                self.plan = self.resolve(transaction, intent, trust, installed)
+                if mode != "apply" or self.plan != payload:
+                    return False
+                self.started = True
+                return True
+            except Exception:
+                return deny()
+
+        def progress(_tx, op, status):
+            ref = op.get_ref()
+            self.operations.append(ref)
+
+            def changed(p):
+                self.downloads[ref] = max(self.downloads.get(ref, 0), p.get_bytes_transferred())
+
+            changed(status)
+            status.connect("changed", changed)
+
+        tx.connect("choose-remote-for-ref", choose)
+        tx.connect("add-new-remote", deny)
+        tx.connect("install-authenticator", deny)
+        tx.connect("ready", ready)
+        tx.connect("new-operation", progress)
+        tx.connect("operation-error", deny)
+        if intent["action"] == "install":
+            tx.add_install(REMOTE, APP, None)
+        elif intent["action"] == "update":
+            tx.add_update(APP, None, None)
+        else:
+            tx.add_uninstall(APP)
+        try:
+            finished = tx.run(None)
+        except self.glib.Error:
+            finished = False
+        _, final_trust, final = self.snapshot()
+        if self.started:
+            expected = [change["reference"] for change in self.plan["changes"]]
+            if (not self.denied and finished and sorted(self.operations) == expected
+                    and compare(payload, final_trust, final) == "applied"):
+                return {"result": "verified", "operations": self.operations,
+                        "transferred_bytes": sum(self.downloads.values())}
+            return {"result": "unknown"}
+        if self.operations or (final_trust, final) != (trust, installed):
+            return {"result": "unknown"}
+        if self.denied or self.plan is None or finished:
+            return {"result": "refused"}
+        return {"result": "plan" if mode == "plan" else "changed", "plan": self.plan}
+
+
+def main() -> int:
+    adapter = None
+    try:
+        boundary()
+        environment()
+        require(len(sys.argv) == 2, "One action required.")
+        data = sys.stdin.buffer.read(MAX_PLAN + 1)
+        require(len(data) <= MAX_PLAN, "Request too large.")
+        payload = json.loads(data)
+        with exclusive():
+            adapter = Adapter()
+            reply = adapter.run(sys.argv[1], payload)
+    except Exception:
+        # Communication or result errors after ready are never a clean refusal.
+        reply = {"result": "unknown" if adapter is not None and adapter.started else "refused"}
+    print(json.dumps(reply, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
