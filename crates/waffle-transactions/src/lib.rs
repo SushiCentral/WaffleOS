@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Durable transaction contract exercised with simulated backends only.
+//! Durable transaction contract for simulated backends and the isolated Flatpak guest.
 //!
 //! No production backend, IPC operation, native write command or elevation path
 //! is registered. Approval represents product consent, never OS authorization.
@@ -18,7 +18,7 @@ use waffle_core::{ErrorCode, WaffleError};
 use waffle_system_api::packages::valid_component;
 
 use journal::Journal;
-pub use model::{Action, Change, Intent, Plan, Record, State, TransactionId};
+pub use model::{Action, Change, Effect, Intent, Plan, Record, State, TransactionId};
 
 /// Stable internal errors. These do not change the version-two wire protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +74,14 @@ pub trait Backend: Send + Sync + 'static {
     /// this into an unconstrained CLI auto-accept command. OS authorization must
     /// be established independently; a Record/Approved value grants none.
     fn apply<'a>(&'a self, approved: &'a Plan) -> Task<'a, ApplyOutcome>;
+
+    /// Read-only recovery under backend coordination. Return evidence only
+    /// after checking the complete approved plan, installation and trust
+    /// configuration with no writer still active. Partial state, missing
+    /// evidence and unsupported backends must keep the quarantine in place.
+    fn verify<'a>(&'a self, _approved: &'a Plan) -> Task<'a, Option<Effect>> {
+        Box::pin(async { None })
+    }
 }
 
 struct Store {
@@ -215,6 +223,27 @@ impl Coordinator {
             .get(&id)
             .cloned()
             .ok_or(Error::NotFound)
+    }
+
+    /// Recheck an uncertain transaction without ever reapplying it. The caller
+    /// supplies an ID, never an outcome. A timeout, cancellation or incomplete
+    /// comparison keeps subsequent mutations blocked. Success is durable.
+    pub async fn reconcile(&self, id: TransactionId) -> Result<Record> {
+        let _permit = self.gate.try_acquire().map_err(|_| Error::Busy)?;
+        let mut record = self.status(id)?;
+        match record.state {
+            State::Reconciled { .. } => return Ok(record),
+            State::OutcomeUnknown { .. } => {}
+            _ => return Err(Error::InvalidState),
+        }
+        let effect = tokio::time::timeout(self.planning_timeout, self.backend.verify(&record.plan))
+            .await
+            .ok()
+            .flatten()
+            .ok_or(Error::ReconciliationRequired)?;
+        record.state = State::Reconciled { effect };
+        record.event = record.event.checked_add(1).ok_or(Error::Capacity)?;
+        self.store()?.save(record)
     }
 
     /// Record explicit product consent to exactly the displayed review revision.
@@ -407,6 +436,7 @@ fn validate_transition(previous: Option<&Record>, next: &Record) -> Result<()> {
                 State::Validating,
                 State::Executing | State::Cancelled | State::Refused { .. }
             )
+            | (State::OutcomeUnknown { .. }, State::Reconciled { .. })
             | (
                 State::Executing,
                 State::Succeeded | State::Refused { .. } | State::OutcomeUnknown { .. }

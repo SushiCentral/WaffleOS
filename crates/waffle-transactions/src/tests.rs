@@ -29,6 +29,7 @@ struct Mock {
     current: Mutex<Plan>,
     plans: AtomicUsize,
     applies: AtomicUsize,
+    verifications: AtomicUsize,
     mode: AtomicU8,
     pause_plan: AtomicBool,
     pause_apply: AtomicBool,
@@ -42,6 +43,7 @@ impl Mock {
             current: Mutex::new(plan()),
             plans: AtomicUsize::new(0),
             applies: AtomicUsize::new(0),
+            verifications: AtomicUsize::new(0),
             mode: AtomicU8::new(0),
             pause_plan: AtomicBool::new(false),
             pause_apply: AtomicBool::new(false),
@@ -70,6 +72,18 @@ impl Backend for Mock {
                 .lock()
                 .map_err(|_| WaffleError::new(ErrorCode::BackendFailure, "fixture"))?
                 .clone())
+        })
+    }
+    fn verify<'a>(&'a self, approved: &'a Plan) -> Task<'a, Option<Effect>> {
+        Box::pin(async move {
+            assert_eq!(approved, &plan());
+            self.verifications.fetch_add(1, Ordering::SeqCst);
+            match self.mode.load(Ordering::SeqCst) {
+                6 => Some(Effect::Applied),
+                7 => Some(Effect::Unchanged),
+                8 => std::future::pending().await,
+                _ => None,
+            }
         })
     }
     fn apply<'a>(&'a self, _: &'a Plan) -> Task<'a, ApplyOutcome> {
@@ -633,5 +647,94 @@ fn real_file_journal_survives_runtime_shutdown_and_blocks_unsafe_retry() -> Resu
     let rows = std::fs::read_to_string(directory.path().join("transactions.jsonl"))
         .map_err(|_| Error::Storage)?;
     assert!(rows.contains("outcome_unknown"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_recovery_is_durable_and_never_retries() -> Result<()> {
+    for (mode, effect) in [(6, Effect::Applied), (7, Effect::Unchanged)] {
+        let journal = MemoryJournal::default();
+        let backend = Mock::new();
+        backend.mode.store(2, Ordering::SeqCst);
+        let coordinator = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+        let start = approved(&coordinator).await?;
+        assert_eq!(
+            coordinator.reconcile(start.id).await,
+            Err(Error::InvalidState)
+        );
+        coordinator.execute(start.id, 1)?;
+        let unknown = settled(&coordinator, start.id).await?;
+        assert!(matches!(unknown.state, State::OutcomeUnknown { .. }));
+        assert_eq!(
+            coordinator.reconcile(start.id).await,
+            Err(Error::ReconciliationRequired)
+        );
+        assert_eq!(
+            coordinator.prepare("blocked", intent()).await,
+            Err(Error::ReconciliationRequired)
+        );
+        assert_eq!(coordinator.status(start.id)?, unknown);
+
+        backend.mode.store(mode, Ordering::SeqCst);
+        let verified = coordinator.reconcile(start.id).await?;
+        assert_eq!(verified.state, State::Reconciled { effect });
+        assert_eq!(verified.event, unknown.event + 1);
+        assert_eq!(verified.plan, start.plan);
+        drop(coordinator);
+
+        let replay = Coordinator::open(backend.clone(), Box::new(journal))?;
+        assert_eq!(replay.reconcile(start.id).await?, verified);
+        assert_eq!(replay.execute(start.id, 1)?, verified);
+        assert_eq!(replay.prepare(&start.key, intent()).await?, verified);
+        assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.verifications.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            replay.prepare("new", intent()).await?.state,
+            State::AwaitingReview
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_cancellation_timeout_and_storage_failure_preserve_quarantine() -> Result<()> {
+    let journal = MemoryJournal::default();
+    let backend = Mock::new();
+    backend.mode.store(2, Ordering::SeqCst);
+    let mut coordinator = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+    Arc::get_mut(&mut coordinator)
+        .ok_or(Error::Busy)?
+        .planning_timeout = Duration::from_millis(100);
+    let start = approved(&coordinator).await?;
+    coordinator.execute(start.id, 1)?;
+    let unknown = settled(&coordinator, start.id).await?;
+    backend.mode.store(8, Ordering::SeqCst);
+    {
+        let pending = coordinator.reconcile(start.id);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("verification should be pending"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert_eq!(coordinator.reconcile(start.id).await, Err(Error::Busy));
+    }
+    assert_eq!(
+        coordinator.reconcile(start.id).await,
+        Err(Error::ReconciliationRequired)
+    );
+    assert_eq!(coordinator.status(start.id)?, unknown);
+    backend.mode.store(6, Ordering::SeqCst);
+    journal.fail_next.store(true, Ordering::SeqCst);
+    assert_eq!(coordinator.reconcile(start.id).await, Err(Error::Storage));
+    assert_eq!(coordinator.status(start.id), Err(Error::Storage));
+    drop(coordinator);
+    let replay = Coordinator::open(backend.clone(), Box::new(journal))?;
+    assert_eq!(replay.status(start.id)?, unknown);
+    assert_eq!(
+        replay.prepare("no-retry", intent()).await,
+        Err(Error::ReconciliationRequired)
+    );
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
     Ok(())
 }

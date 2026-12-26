@@ -184,6 +184,17 @@ pub(crate) fn safe_text(value: &str, max: usize) -> bool {
     value.len() <= max && !value.chars().any(char::is_control)
 }
 
+/// Installed state observed after interrupted execution. This is evidence of
+/// the current state, not a claim about which process wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// The entire reviewed result is present and verified.
+    Applied,
+    /// The complete installation still matches the pre-transaction state.
+    Unchanged,
+}
+
 /// Durable phases double as bounded, reconnectable progress. No fake percentages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -198,6 +209,12 @@ pub enum State {
     Executing,
     /// Backend verified the resulting installed state.
     Succeeded,
+    /// A later read verified the entire state after an uncertain outcome.
+    /// This terminal record cannot execute again, even if nothing changed.
+    Reconciled {
+        /// Verified result of the read-only reconciliation.
+        effect: Effect,
+    },
     /// Backend guaranteed no changes occurred.
     Refused {
         /// Bounded, safe diagnostic, never raw subprocess output.
