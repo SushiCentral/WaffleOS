@@ -22,7 +22,7 @@ use waffle_system_api::{
     MAX_REQUEST_BYTES,
     framing::{read_frame, write_frame},
 };
-use waffle_transactions::{Coordinator, Intent, Record, TransactionId};
+use waffle_transactions::{Coordinator, Intent, Progress, Record, State, TransactionId};
 
 const MAX_REPLY: usize = 128 * 1024;
 const DEADLINE: Duration = Duration::from_secs(40);
@@ -135,6 +135,35 @@ impl Client {
         self.exchange(command)
             .await
             .map_err(|_| Failure::Transport)?
+            .result
+            .map(|r| *r)
+    }
+
+    pub async fn snapshot(&self, id: TransactionId) -> Result<(Record, Option<Progress>), Failure> {
+        let reply = self
+            .exchange(Command::Status { id })
+            .await
+            .map_err(|_| Failure::Transport)?;
+        let record = *reply.result?;
+        if record.id != id
+            || reply.progress.as_ref().is_some_and(|sample| {
+                record.state != State::Executing
+                    || sample.id != id
+                    || sample.revision != record.revision
+                    || sample.total != record.plan.changes.len()
+                    || sample.sequence == 0
+                    || sample.operation == 0
+                    || sample.operation > sample.total
+                    || !record
+                        .plan
+                        .changes
+                        .iter()
+                        .any(|c| c.reference == sample.reference && c.action == sample.action)
+            })
+        {
+            return Err(Failure::Transport);
+        }
+        Ok((record, reply.progress))
     }
 
     pub async fn prepare(&self, key: &str, intent: Intent) -> Result<Record, Failure> {
@@ -198,7 +227,7 @@ impl Client {
         Ok(())
     }
 
-    async fn exchange(&self, command: Command) -> io::Result<Result<Record, Failure>> {
+    async fn exchange(&self, command: Command) -> io::Result<Reply> {
         tokio::time::timeout(DEADLINE, async {
             let (socket, sequence) = self.send(command).await?;
             let bytes = read_frame(&mut BufReader::new(socket), MAX_REPLY)
@@ -208,7 +237,7 @@ impl Client {
             if reply.version != VERSION || reply.sequence != Some(sequence) {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            Ok(reply.result.map(|record| *record))
+            Ok(reply)
         })
         .await?
     }

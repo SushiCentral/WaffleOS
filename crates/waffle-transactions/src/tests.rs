@@ -74,6 +74,18 @@ impl Backend for Mock {
                 .clone())
         })
     }
+    fn apply_with_progress<'a>(
+        &'a self,
+        approved: &'a Plan,
+        reporter: Reporter,
+    ) -> Task<'a, ApplyOutcome> {
+        if self.mode.load(Ordering::SeqCst) == 9 {
+            assert!(reporter.observe(&approved.changes[1].reference, 12));
+            assert!(reporter.observe(&approved.changes[0].reference, 7));
+        }
+        self.apply(approved)
+    }
+
     fn verify<'a>(&'a self, approved: &'a Plan) -> Task<'a, Option<Effect>> {
         Box::pin(async move {
             assert_eq!(approved, &plan());
@@ -736,5 +748,71 @@ async fn recovery_cancellation_timeout_and_storage_failure_preserve_quarantine()
         Err(Error::ReconciliationRequired)
     );
     assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn progress_accepts_only_monotonic_samples_for_approved_refs() {
+    let plan = plan();
+    let reporter = Reporter::new(TransactionId(9), 3, &plan);
+    assert_eq!(reporter.latest(), None);
+    let app = &plan.changes[0].reference;
+    let runtime = &plan.changes[1].reference;
+    assert!(!reporter.observe("unreviewed", 1));
+    assert!(reporter.observe(runtime, 0));
+    assert!(reporter.observe(runtime, 0));
+    assert!(reporter.observe(runtime, 12));
+    assert!(!reporter.observe(runtime, 11));
+    assert!(!reporter.observe(app, u64::MAX));
+    assert!(reporter.observe(app, 20));
+    assert!(!reporter.observe(runtime, 13));
+    assert_eq!(
+        reporter.latest(),
+        Some(Progress {
+            id: TransactionId(9),
+            revision: 3,
+            sequence: 3,
+            operation: 2,
+            total: 2,
+            reference: app.clone(),
+            action: Action::Install,
+            transferred_bytes: 32,
+        })
+    );
+}
+
+#[tokio::test]
+async fn progress_is_visible_during_work_and_never_replayed_as_completion() -> Result<()> {
+    let backend = Mock::new();
+    backend.mode.store(9, Ordering::SeqCst);
+    backend.pause_apply.store(true, Ordering::SeqCst);
+    let journal = MemoryJournal::default();
+    let coordinator = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+    let review = approved(&coordinator).await?;
+    let other = coordinator.prepare("other", intent()).await?;
+    assert_eq!(coordinator.progress(review.id)?, None);
+    coordinator.execute(review.id, review.revision)?;
+    backend.applying.notified().await;
+    let live = coordinator
+        .progress(review.id)?
+        .ok_or(Error::InvalidState)?;
+    assert_eq!(live.id, review.id);
+    assert_eq!(live.revision, review.revision);
+    assert_eq!(live.transferred_bytes, 19);
+    assert_eq!(coordinator.progress(other.id)?, None);
+    assert_eq!(
+        coordinator.progress(TransactionId(999)),
+        Err(Error::NotFound)
+    );
+    assert_eq!(coordinator.status(review.id)?.state, State::Executing);
+    backend.release.notify_one();
+    assert_eq!(
+        settled(&coordinator, review.id).await?.state,
+        State::Succeeded
+    );
+    assert_eq!(coordinator.progress(review.id)?, None);
+    drop(coordinator);
+    let restarted = Coordinator::open(backend, Box::new(journal))?;
+    assert_eq!(restarted.progress(review.id)?, None);
     Ok(())
 }

@@ -196,6 +196,7 @@ class Adapter:
         self.plan = None
         self.operations = []
         self.downloads = {}
+        self.samples = 0
 
     def snapshot(self):
         installation = self.f.Installation.new_user()
@@ -293,7 +294,7 @@ class Adapter:
             try:
                 require(not self.denied and self.plan is None, "Invalid transaction.")
                 self.plan = self.resolve(transaction, intent, trust, installed)
-                if mode != "apply" or self.plan != payload or canonical(self.plan) != canonical(payload):
+                if mode != "apply" or canonical(self.plan) != canonical(payload):
                     return False
                 self.started = True
                 return True
@@ -305,7 +306,13 @@ class Adapter:
             self.operations.append(ref)
 
             def changed(p):
-                self.downloads[ref] = max(self.downloads.get(ref, 0), p.get_bytes_transferred())
+                current = p.get_bytes_transferred()
+                previous = self.downloads.get(ref)
+                self.downloads[ref] = max(previous or 0, current)
+                if (self.started and self.samples < 256 and ref == self.operations[-1]
+                        and (previous is None or current > previous)):
+                    self.samples += 1
+                    print("progress " + json.dumps({"reference": ref, "bytes": current}), flush=True)
 
             changed(status)
             status.connect("changed", changed)

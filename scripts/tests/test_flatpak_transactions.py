@@ -132,6 +132,9 @@ class BoundaryTests(unittest.TestCase):
             *(f"Flatpak completed {n} operations, reported 0 bytes, served {b} bytes"
               for n, b in [(2, 400000), (1, 412345), (1, 0)]),
             "Flatpak payload refused by fixture",
+            "live progress: event 4, operation 2, bytes 390000",
+            "live progress: event 2, operation 1, bytes 10",
+            "live progress: event 3, operation 1, bytes 391000",
             "signed_flatpak_lifecycle: PASS",
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
         ])
@@ -140,7 +143,8 @@ class BoundaryTests(unittest.TestCase):
         for text in (output.replace("signed-install", "failed"),
                      output.replace("completed 2", "completed 1"),
                      output.replace("1 passed", "0 passed"), output.replace("served 400000", "served 0"),
-                     output.replace("Flatpak payload refused by fixture", ""), output * 2, output + "x" * 65536):
+                     output.replace("Flatpak payload refused by fixture", ""),
+                     output.replace("operation 2,", "operation 3,"), output * 2, output + "x" * 65536):
             with self.assertRaises(vm.native.ValidationError):
                 parse(text)
         with self.assertRaises(vm.native.ValidationError):

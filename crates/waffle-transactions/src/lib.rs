@@ -5,6 +5,8 @@
 //! is registered. Approval represents product consent, never OS authorization.
 pub mod journal;
 pub mod model;
+mod progress;
+pub use progress::{Progress, Reporter};
 
 use std::{
     collections::BTreeMap,
@@ -75,6 +77,15 @@ pub trait Backend: Send + Sync + 'static {
     /// be established independently; a Record/Approved value grants none.
     fn apply<'a>(&'a self, approved: &'a Plan) -> Task<'a, ApplyOutcome>;
 
+    /// Apply with a bounded live reporter. Existing backends may omit progress.
+    fn apply_with_progress<'a>(
+        &'a self,
+        approved: &'a Plan,
+        _reporter: Reporter,
+    ) -> Task<'a, ApplyOutcome> {
+        self.apply(approved)
+    }
+
     /// Read-only recovery under backend coordination. Return evidence only
     /// after checking the complete approved plan, installation and trust
     /// configuration with no writer still active. Partial state, missing
@@ -88,6 +99,7 @@ struct Store {
     journal: Box<dyn Journal>,
     records: BTreeMap<TransactionId, Record>,
     poisoned: bool,
+    progress: Option<Reporter>,
 }
 
 impl Store {
@@ -141,6 +153,7 @@ impl Coordinator {
             journal,
             records,
             poisoned: false,
+            progress: None,
         };
         for mut record in store.records.values().cloned().collect::<Vec<_>>() {
             match record.state {
@@ -223,6 +236,21 @@ impl Coordinator {
             .get(&id)
             .cloned()
             .ok_or(Error::NotFound)
+    }
+
+    /// Get the latest in-memory observation for an executing record, if any.
+    /// Terminal, restarted, or unrelated transactions never show stale progress.
+    pub fn progress(&self, id: TransactionId) -> Result<Option<Progress>> {
+        let store = self.store()?;
+        let record = store.records.get(&id).ok_or(Error::NotFound)?;
+        if record.state != State::Executing {
+            return Ok(None);
+        }
+        Ok(store
+            .progress
+            .as_ref()
+            .and_then(Reporter::latest)
+            .filter(|p| p.id == id && p.revision == record.revision))
     }
 
     /// Recheck an uncertain transaction without ever reapplying it. The caller
@@ -325,7 +353,7 @@ impl Coordinator {
                 "Read-only planning timed out.",
             ))
         });
-        {
+        let reporter = {
             let mut store = self.store()?;
             let mut record = selected(&store, id, revision)?;
             if record.state != State::Validating {
@@ -352,10 +380,17 @@ impl Coordinator {
             if !proceeding {
                 return Ok(());
             }
-        }
-        let outcome = self.backend.apply(&original.plan).await;
+            let reporter = Reporter::new(id, revision, &original.plan);
+            store.progress = Some(reporter.clone());
+            reporter
+        };
+        let outcome = self
+            .backend
+            .apply_with_progress(&original.plan, reporter)
+            .await;
         let mut store = self.store()?;
         let mut record = selected(&store, id, revision)?;
+        store.progress = None;
         record.state = match outcome {
             ApplyOutcome::Verified => State::Succeeded,
             ApplyOutcome::Refused(error) => State::Refused {
@@ -382,6 +417,7 @@ impl Coordinator {
     fn worker_lost(&self, id: TransactionId, revision: u64) -> Result<()> {
         let mut store = self.store()?;
         let mut record = selected(&store, id, revision)?;
+        store.progress = None;
         record.state = match record.state {
             State::Executing => uncertain(),
             State::Validating => refused("Planning stopped before any changes were started."),

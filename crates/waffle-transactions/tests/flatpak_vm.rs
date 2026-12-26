@@ -65,15 +65,32 @@ fn listen(journal: impl Journal + 'static) -> Result<TestServer, Failure> {
 
 async fn settle(coordinator: &Client, id: TransactionId) -> Result<Record, Failure> {
     tokio::time::timeout(Duration::from_secs(95), async {
+        let mut last = None;
         loop {
-            let record = coordinator.status(id).await?;
+            let (record, progress) = coordinator.snapshot(id).await?;
+            if let Some(progress) = progress {
+                let sample = (
+                    progress.sequence,
+                    progress.operation,
+                    progress.transferred_bytes,
+                );
+                if let Some((seq, operation, bytes)) = last {
+                    assert!(sample.0 >= seq && sample.1 >= operation && sample.2 >= bytes);
+                }
+                last = Some(sample);
+            }
             if !matches!(
                 record.state,
                 State::Approved | State::Validating | State::Executing
             ) {
+                if let Some((sequence, operation, bytes)) = last {
+                    println!(
+                        "live progress: event {sequence}, operation {operation}, bytes {bytes}"
+                    );
+                }
                 return Ok(record);
             }
-            tokio::time::sleep(Duration::from_millis(180)).await;
+            tokio::time::sleep(Duration::from_millis(40)).await;
         }
     })
     .await

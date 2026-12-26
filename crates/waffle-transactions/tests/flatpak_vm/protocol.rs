@@ -3,7 +3,7 @@
 //! The released API 2 daemon neither listens here nor recognizes these messages.
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use waffle_transactions::{Coordinator, Error, Intent, Record, TransactionId};
+use waffle_transactions::{Coordinator, Error, Intent, Progress, Record, State, TransactionId};
 
 pub(super) const VERSION: u16 = 1;
 
@@ -70,6 +70,7 @@ pub(super) struct Reply {
     pub version: u16,
     pub sequence: Option<u64>,
     pub result: Result<Box<Record>, Failure>,
+    pub progress: Option<Progress>,
 }
 
 pub(super) fn authorized(owner: u32, peer: Option<u32>) -> bool {
@@ -86,6 +87,7 @@ pub(super) async fn dispatch(
         version: VERSION,
         sequence: None,
         result: Err(Failure::Unauthorized),
+        progress: None,
     };
     if !authorized(owner, peer) {
         return reply;
@@ -107,6 +109,11 @@ pub(super) async fn dispatch(
         Command::Cancel { id, revision } => service.cancel(id, revision),
         Command::Reconcile { id } => service.reconcile(id).await,
     };
+    if let Ok(record) = &result
+        && record.state == State::Executing
+    {
+        reply.progress = service.progress(record.id).ok().flatten();
+    }
     reply.result = result.map(Box::new).map_err(Into::into);
     reply
 }
