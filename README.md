@@ -110,7 +110,7 @@ test the portable Rust workspace.
 | Installed packages | Paged Arch and Flatpak inventory with explicit installation scope |
 | Arch updates and full-upgrade preview | Read existing repository data without applying a plan |
 | Transaction review and journal | Separate library with exact plan review, journal replay and read-only reconciliation |
-| User Flatpak transactions | Opt-in [signed fixture in QEMU](validation/arch/README.md#per-user-flatpak-transaction-guest) for install, update and removal |
+| User Flatpak transactions | Opt-in [signed fixture in QEMU](validation/arch/README.md#per-user-flatpak-transaction-guest) for install, update, removal, progress after reconnecting and partial failure recovery checks |
 | VM-only approved upgrade | Opt-in [QEMU experiment](validation/arch/README.md#authorized-upgrade-guest) with live progress and interruption reporting |
 | Package installation, removal, refresh and applying updates via the daemon | Planned, along with OS authorization and a privileged service |
 | Arch package and opt-in systemd user unit | [Package validation](packaging/README.md) is separate from the [installed VM lifecycle](docs/TESTING.md). |

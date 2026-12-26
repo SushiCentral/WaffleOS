@@ -50,6 +50,14 @@ inode/device that the service created. A crash can leave a stale socket; cleanup
 is deliberately manual after verifying the process has stopped. The private
 directory remains. See DEVELOPMENT for recovery instructions.
 
+## Experimental transaction socket
+
+Only the opt-in [Flatpak VM test](TRANSACTIONS.md#live-progress-and-reconnects)
+starts the transaction socket. Its client can approve a specific revision,
+disconnect, observe live progress after reconnecting and request a read-only
+check of an uncertain outcome. The test service owns the worker and the
+journal. There is no product command to start this service.
+
 ## Wire protocol v2
 
 UTF-8 JSON, one newline-terminated request and response per connection. Request

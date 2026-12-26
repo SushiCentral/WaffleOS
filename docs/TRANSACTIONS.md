@@ -1,8 +1,8 @@
 # Transaction contract and execution boundaries
 
 The `waffle-transactions` library implements the 27 October 2026 design.
-Portable tests use simulated backends. An opt-in Linux test uses libflatpak. The daemon does not depend on this library. API 2
-remains read-only.
+Portable tests use simulated backends. An opt-in Linux test uses libflatpak.
+The packaged daemon has no dependency on this library. API 2 remains read-only.
 
 The separate [Arch upgrade VM experiment](../validation/arch/README.md#authorized-upgrade-guest)
 uses a guest-only helper and journal for one synthetic pacman upgrade. It does
@@ -46,7 +46,8 @@ adapter must demonstrate that property before registration.
 | Operation | Behavior and reason |
 | --- | --- |
 | `prepare(key, intent)` | Resolve without changes, persist an ID and return an unapproved plan. A repeated key/intent returns its existing record; another intent with that key conflicts. |
-| `status(id)` | Return the durable plan, review revision, event number and phase after reconnecting. No percentage is invented. |
+| `status(id)` | Return the durable plan, review revision, event number and phase after reconnecting. |
+| `progress(id)` | Return the latest native sample while executing the approved revision. Return no sample before execution, after completion or on restart. |
 | `approve(id, revision)` | Record product consent to exactly the displayed revision. It grants no OS authority. |
 | `execute(id, revision)` | Require approval, persist validation, then start a coordinator-owned worker. Repeated execution returns that transaction's status. |
 | `reconcile(id)` | Ask the backend to compare the entire installation with the durable plan. Only a conclusive read can end quarantine. |
@@ -55,7 +56,7 @@ adapter must demonstrate that property before registration.
 IDs derive from persisted history. Retry keys are bounded identifiers, never
 storage paths. A review revision invalidates previous consent; event numbers
 also advance for intermediate phases. A client reconnects by ID or retries
-prepare with the same key. These library methods are not wire operations.
+prepare with the same key. The released API has no transaction operations.
 
 ```mermaid
 stateDiagram-v2
@@ -97,6 +98,32 @@ transaction mechanism and concurrent external changes.
 Dropping a requesting client cannot abort the worker. Repeated execute calls
 cannot launch a second worker for that ID. Backend panic during execution becomes
 unknown; raw backend diagnostics are replaced with bounded safe summaries.
+
+## Live progress and reconnects
+
+The coordinator gives the executing backend a reporter bound to the ID, review
+revision and exact approved refs. Each sample identifies a ref and cumulative
+bytes for that operation. The reporter tracks execution order separately from
+sorted review order. A runtime can run before the alphabetically first app.
+The reporter rejects unapproved refs, decreasing or overflowing counters and
+a return to a completed ref. It ignores duplicates.
+
+A status poll can include the latest sample, its sequence, action, one-based
+operation number, operation count and cumulative bytes across operations.
+A client can miss intermediate samples. Native byte counters can include
+metadata and differ from HTTP payload sizes. They do not imply a percentage.
+Only the execution result and verified deployment can establish success.
+Progress never goes into the journal.
+
+The [experimental client and server](../crates/waffle-transactions/tests/flatpak_vm/transport.rs)
+exchange one bounded, newline-delimited JSON request and reply per Unix
+connection. Requests are limited to 16 KiB and replies to 128 KiB. Both
+peers check kernel credentials. A 0700 directory contains the 0600 socket.
+The server limits active connections to four and applies a 40-second exchange
+deadline. Closing the connection leaves the coordinator-owned worker running.
+A reconnect uses a new request sequence and the original transaction ID.
+The [test protocol](../crates/waffle-transactions/tests/flatpak_vm/protocol.rs)
+has its own version and never shares the product socket.
 
 ## Journal and restart
 
@@ -153,11 +180,12 @@ binds the previous inventory, the repository configuration and the signing
 keyring. It excludes raw key material and local file paths.
 
 A nonblocking file lock serializes this adapter and the fixture publisher.
-External Flatpak writers do not honor that lock. The guest has a private
-account with no competing application manager. This experiment cannot yet
-guarantee isolation from arbitrary concurrent changes to an ordinary user's
-installation. Resolution may populate internal Flatpak caches. The test
-checks deployed refs and trust configuration, not byte-for-byte cache equality.
+External Flatpak writers can ignore that lock. The test uses a separate CLI
+invocation in the private account to change the installed runtime between
+approval and execution. Revalidation detects this specific change. A writer
+racing the final check and deployment could still interfere. Resolution may
+populate internal Flatpak caches. The test checks deployed refs and trust
+configuration. Cache contents can differ between reads.
 
 The test updates the signed repository between review and execution. The
 replacement requests network access. The old revision fails, the new revision
@@ -166,6 +194,15 @@ coordinator verifies that the installation still matches its original state
 before admitting a new request. The removal test deliberately fails its last
 journal write. On restart, verification checks the app is absent and that the
 runtime and trust settings are unchanged. Neither case retries automatically.
+
+The last scenario starts with the retained runtime. A separate Flatpak CLI
+removes it after approval. The replacement plan adds the dependency and the
+client must approve again. The repository then serves the runtime and withholds
+the application's large object. The test independently reads the installation
+and verifies that only the runtime is present. That matches neither the empty
+initial state nor the approved two-ref result. Reconciliation refuses to clear
+the block, including after restarting the service and after restoring downloads.
+A retry with the original key returns the uncertain record. A new key fails.
 
 ## Validation and next gate
 
@@ -177,5 +214,6 @@ file locks, modes/links, torn records and recovery from runtime shutdown with an
 executing record persisted on disk.
 
 Before connecting writable operations to authenticated daemon and client
-APIs, extend coverage to non-fixture metadata, external writers, interrupted
-downloads and recovery from a partially installed dependency set. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+APIs, cover non-fixture metadata and permission overrides, coordinate with
+external writers at commit time and design reviewable repair for a blocked
+partial deployment. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).

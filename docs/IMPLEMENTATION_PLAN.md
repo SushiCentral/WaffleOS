@@ -76,11 +76,12 @@ authorization facilities when adding system-scope operations.
 reports failures accurately. This differs from merely installing Waffle itself.
 
 **Current result** — The isolated [Flatpak test](TRANSACTIONS.md#signed-per-user-flatpak-guest)
-passes typed requests through the coordinator into libflatpak. It checks a
-signed app and runtime, review of a changed permission, HTTP download failure,
-recovery, an app-only removal and journal restart. The adapter is limited to
-the fixture account. External writers and real-world permission combinations
-remain open. Production client and daemon writes stay disabled.
+exercises a private socket, reconnectable progress and libflatpak for a signed
+app and runtime. It checks changed permissions, external runtime removal,
+failed downloads, verified recovery and quarantine of a partial installation
+across restart. The adapter is limited to the test account. Simultaneous
+external writers and real-world permission combinations remain open.
+Production client and daemon writes stay disabled.
 
 ## 5. Narrow privileged package boundary
 

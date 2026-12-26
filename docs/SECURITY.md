@@ -116,7 +116,7 @@ notices with hashes, including Rust standard-library notices. It fails on new
 unreviewed expressions or missing/tampered notices. This is a concrete inventory,
 not a complete legal or supply-chain audit, and system/OS-image obligations remain.
 
-## VM-only transaction experiment
+## VM-only transaction experiments
 
 The [authorized upgrade guest](../validation/arch/README.md#authorized-upgrade-guest)
 uses its own test-only helper, restricted sudo commands, disposable pacman
@@ -127,13 +127,20 @@ publisher trust. These tests do not establish safe recovery of a real system.
 Neither the write-capable helper nor the experimental CLI ships in the package.
 
 The [Flatpak guest](../validation/arch/README.md#per-user-flatpak-transaction-guest)
-uses one ordinary account, a signed local repository and a private installation.
+runs package operations as an ordinary user with a signed repository and
+a private installation. The test socket sits inside a 0700 directory and
+requires the server owner's UID on both ends. A separate account tests
+path isolation. A root probe in the guest must see the connection closed
+before it sends anything. Neither probe changes file permissions.
 Its worker validates a fixed intent, checks trust configuration, refuses
 unrecognized permissions and compares every resolved operation before continuing.
 The setup step alone creates the remote. A fixture marker is an accident guard,
 not a security boundary against the same user. Other package managers can
-ignore the test lock. Modifying an existing user's installation remains outside
-this test's scope. No test worker, signing key or writable endpoint ships in
+ignore the test lock. Revalidation detects an external removal before
+execution. The test cannot exclude changes after that last check. An app
+download can fail after runtime deployment. In this case the coordinator
+preserves the journal and denies new work even after restart. A manual
+repair workflow remains open. No test worker, signing key or writable endpoint ships in
 the package.
 
 ## Before allowing daemon mutations

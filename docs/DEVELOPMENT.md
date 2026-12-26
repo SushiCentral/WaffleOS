@@ -44,10 +44,12 @@ cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu --locke
 ```
 
 Cross-checking does not execute Linux tests or create a bootable image.
-The transaction library has no daemon command yet. Exercise its simulated-backend
-contract with `cargo test -p waffle-transactions --locked`; Linux also runs actual
-private-journal persistence/locking and runtime-shutdown tests. See
-[TRANSACTIONS.md](TRANSACTIONS.md) before implementing a native adapter.
+Run `cargo test -p waffle-transactions --locked` for the coordinator and
+simulated backend. Linux also tests journal locking, runtime shutdown and
+the private transaction protocol. The [signed guest](../validation/arch/README.md#per-user-flatpak-transaction-guest)
+runs the opt-in libflatpak lifecycle as a fresh user in QEMU. It never
+modifies the host installation. See [TRANSACTIONS.md](TRANSACTIONS.md) for
+the test-only API and current limitations.
 The [GitHub workflow](../.github/workflows/checks.yml) runs Windows/Linux checks
 with Rust 1.94.1 and stable, plus an ordinary-user Arch container job. Its token
 is read-only and checkout is pinned to an immutable commit without persisted
