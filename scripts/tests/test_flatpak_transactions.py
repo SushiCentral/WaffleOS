@@ -6,6 +6,8 @@ import json
 import tempfile
 import os
 import sys
+import stat
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -49,6 +51,43 @@ class BoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(vm.native.ValidationError, "marker"):
                 guest.guest()
             run.assert_not_called()
+
+    def test_peer_probes_fail_closed_and_require_both_identities(self):
+        directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=10001)
+        endpoint = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o600, st_uid=10001)
+        for code, uid, reply, valid in [(0, 10001, b"", True), (1, 10001, b"", False),
+                                        (0, 10002, b"", False), (0, 10001, b"x", False)]:
+            with self.subTest(code=code, uid=uid, reply=reply), \
+                    patch.object(Path, "resolve", return_value=guest.SOCKET), \
+                    patch.object(Path, "lstat", side_effect=[directory, directory, endpoint]), \
+                    patch.object(guest.os, "getuid", create=True, return_value=0), \
+                    patch.object(guest.os, "geteuid", create=True, return_value=0), \
+                    patch.object(vm, "command", return_value=SimpleNamespace(returncode=code)), \
+                    patch.object(guest.socket, "AF_UNIX", create=True, new=1), \
+                    patch.object(guest.socket, "SO_PEERCRED", create=True, new=17), \
+                    patch.object(guest.socket, "socket") as socket:
+                stream = socket.return_value.__enter__.return_value
+                stream.getsockopt.return_value = struct.pack("iII", 50, uid, 10001)
+                stream.recv.return_value = reply
+                if valid:
+                    self.assertEqual(guest.check_peers(), {
+                        "other_user": "filesystem_denied", "root": "connection_closed_before_request"})
+                else:
+                    with self.assertRaises(vm.native.ValidationError):
+                        guest.check_peers()
+                if code:
+                    socket.assert_not_called()
+                stream.sendall.assert_not_called()
+
+    def test_relaxed_socket_mode_stops_before_any_probe(self):
+        directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=10001)
+        endpoint = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o666, st_uid=10001)
+        with patch.object(Path, "resolve", return_value=guest.SOCKET), \
+                patch.object(Path, "lstat", side_effect=[directory, directory, endpoint]), \
+                patch.object(vm, "command") as command:
+            with self.assertRaises(vm.native.ValidationError):
+                guest.check_peers()
+            command.assert_not_called()
 
     def test_outer_refuses_mixed_guest_modes(self):
         with patch.object(vm, "require_container"), patch.object(vm, "command") as run:

@@ -8,10 +8,12 @@ import os
 from pathlib import Path
 import re
 import selectors
-import time
 import shutil
+import socket
 import stat
+import struct
 import subprocess
+import time
 
 import validate_arch as native
 import validate_system as vm
@@ -70,9 +72,52 @@ def parse_result(result: subprocess.CompletedProcess) -> dict:
             "served_payload_bytes": payloads}
 
 
-def lifecycle(command: list[str]) -> subprocess.CompletedProcess:
+SOCKET = Path("/home/waffle/flatpak-http-test/run/transactions-test.sock")
+# The probe does not read a response or send a request. Its only success path
+# is a permission error on connect while running under the second guest UID.
+OTHER_PROBE = """
+import os, socket, sys
+if os.getuid() != 10002 or os.geteuid() != 10002:
+    sys.exit(2)
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+    stream.settimeout(5)
+    try:
+        stream.connect(sys.argv[1])
+    except PermissionError:
+        sys.exit(0)
+    sys.exit(1)
+"""
+
+
+def check_peers() -> dict[str, str]:
+    """Check both layers of isolation without relaxing any filesystem mode."""
+    native.require(SOCKET.resolve(strict=True) == SOCKET, "Unexpected test socket path.")
+    for path, mode, kind in ((SOCKET.parent.parent, 0o700, stat.S_ISDIR),
+                             (SOCKET.parent, 0o700, stat.S_ISDIR),
+                             (SOCKET, 0o600, stat.S_ISSOCK)):
+        info = path.lstat()
+        native.require(info.st_uid == 10001 and kind(info.st_mode)
+                       and stat.S_IMODE(info.st_mode) == mode, "Unexpected test socket permissions.")
+    result = vm.command(["runuser", "-u", "other", "--", "/usr/bin/python", "-I", "-c",
+                         OTHER_PROBE, str(SOCKET)], timeout=20, ok=False, capture_output=True)
+    native.require(result.returncode == 0, "Second guest user was not denied by the filesystem.")
+    # Root can reach the private path in the guest. The server must close the
+    # socket on peer credentials alone, before reading a single request byte.
+    native.require(os.getuid() == os.geteuid() == 0, "Wrong guest probe identity.")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.settimeout(5)
+        stream.connect(str(SOCKET))
+        peer = stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII"))
+        _, uid, _ = struct.unpack("iII", peer)
+        native.require(uid == 10001, "Unexpected guest socket owner.")
+        native.require(stream.recv(1) == b"", "The guest accepted a root client.")
+    return {"other_user": "filesystem_denied", "root": "connection_closed_before_request"}
+
+
+def lifecycle(command: list[str]) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
     """Report allowlisted progress only. Never echo raw diagnostics or secrets."""
     deadline = time.monotonic() + 630
+    peers = {}
     capture = bytearray()
     announced = set()
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -91,10 +136,13 @@ def lifecycle(command: list[str]) -> subprocess.CompletedProcess:
                     native.require(len(capture) <= 65536, "Flatpak test output exceeded its limit.")
                     for phase in PHASES:
                         if phase not in announced and f"phase: {phase}\n".encode() in capture:
+                            if phase == "client-reconnected":
+                                peers = check_peers()
+                                print("Flatpak guest verified isolation from other accounts", flush=True)
                             print(f"Flatpak guest completed {phase}", flush=True)
                             announced.add(phase)
             status = process.wait(timeout=max(1, deadline - time.monotonic()))
-            return subprocess.CompletedProcess(command, status, capture.decode("utf-8"))
+            return subprocess.CompletedProcess(command, status, capture.decode("utf-8")), peers
         finally:
             # Only the disposable systemd-run client is ours to stop here.
             # The guest unit has its own cgroup, timeout and shutdown boundary.
@@ -123,14 +171,17 @@ def guest() -> int:
         native.require(setup.returncode == 0 and setup.stdout.strip() == "{}",
                        "The signed user fixture did not begin with an empty installation.")
         print("Flatpak guest starting lifecycle checks", flush=True)
-        result = lifecycle([*base, "--unit=waffle-flatpak-test.service",
-                            "/opt/waffle-tests/waffle-flatpak-tests", TEST,
-                            "--ignored", "--exact", "--nocapture"])
+        result, peers = lifecycle([
+            *base, "--unit=waffle-flatpak-test.service", "/opt/waffle-tests/waffle-flatpak-tests",
+            TEST, "--ignored", "--exact", "--nocapture",
+        ])
         report["observations"] = {
             "phases": [line for line in PHASES if f"phase: {line}" in result.stdout.splitlines()],
             "test_exit": result.returncode,
         }
         report["observations"] = parse_result(result)
+        native.require(len(peers) == 2, "Missing guest account isolation evidence.")
+        report["observations"]["peer_checks"] = peers
         report["flatpak"] = native.version("flatpak")
         report["status"] = "passed"
         return 0
