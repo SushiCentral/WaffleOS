@@ -9,6 +9,58 @@ test counts describe those revisions. For the combined workspace, run the
 The installed package upgrade, synthetic full-system upgrade and delegated
 cgroup validation are three separate guest tests.
 
+## Combined Foundation 0.2.0 and API 2 — 26 December 2026
+
+The local merge `d069418` includes the Desktop transaction and inventory work
+and both commits from PR #1. The figures below count each suite once. Several
+checks run again during package and cache validation.
+
+| Environment | Result |
+| --- | --- |
+| Windows, Rust 1.94.1 | Formatting, Clippy with warnings denied, locked build, 57 default tests and 8 optional CLI tests passed. The x86-64 GNU/Linux workspace also passed cross-target type checking. |
+| Python 3.13 on Windows and 3.14 on Arch | 35 tooling tests passed on each. |
+| [Arch, Rust 1.99.1](validation/arch-native-system-cache-2026-12-26.json) | 65 default Rust tests, 8 VM CLI tests, 3 opt-in pacman checks and 2 opt-in Flatpak checks passed. The sixth opt-in check ran in the cgroup guest. |
+| [Arch, Rust 1.101.0](validation/arch-native-ci-2026-12-26.json) | The Arch CI commands passed locally with 288 installed packages and a [signed user cache](validation/flatpak-user-ci-2026-12-26.json) on Flatpak 1.18.6. |
+| Native package reads | All 309 pacman entries matched across four pages. Cached updates and a resolved preview matched pacman. The database snapshot was unchanged. Offline ALPM fixtures covered dependencies, replacements, conflicts, invalid signatures, locks and missing data. |
+| Signed Flatpak cache | Both [user](validation/flatpak-user-cache-2026-12-26.json) and [system](validation/arch-native-system-cache-2026-12-26.json) catalogs worked after the loopback server stopped. Both installed-app inventories were empty. |
+| [Public Flathub](validation/flathub-catalog-2026-12-26.json) | A warmed 3,608-row catalog matched byte for byte after disconnecting the container. The packaged daemon and client returned search results and metadata without changing the remote configuration. |
+| [Arch package](validation/arch-package-2026-12-26.json) | The release build, 65 Rust tests, 35 tooling tests, license hashes for 48 dependencies, ELF linkage, offline unit verification and staged client, daemon and preview reads passed. |
+| [Installed package guest](validation/system-vm-upgrade-2026-12-26.json) | Installation, systemd user checks, peer denial, external lock preservation, reinstall, 0.1.1 to 0.2.0 upgrade, cross-version refusals, explicit restart, paged inventory and removal passed. |
+| [Authorized upgrade guest](validation/vm-authorized-upgrade-2026-12-26.json) | The synthetic Arch upgrade, stale and altered approvals, scoped access, interrupted commits, recovery status and lock preservation passed. A separate C smoke test injected a directory read failure and verified rejection. |
+| [Cgroup guest](validation/backend-cgroup-2026-12-26.json) | One delegated cgroup v2 test verified cleanup after leader exit, timeout, overflow and cancellation. |
+
+The package came from a 103-file source bundle whose files matched the merge.
+The two experimental guest binaries used the same source as the merge. They
+were staged before the unrelated transaction coordinator retry fix. The fix
+and its concurrent retry test ran on Windows, native Arch and in the release
+package checks. Transaction execution in that library still uses simulated
+backends. The guest-only Arch helper is separate.
+
+A user-scope smoke run timed out during concurrent builds. It passed on
+rerun with the same deadlines and fewer competing jobs. A manual copy of
+the debug client and daemon alone lacked their preview helper. The offline
+Flathub check used the complete package with the companion helper.
+
+The newer Arch image used local tags to preserve earlier test images.
+A mirror timeout required a retry. A keyring post-install hook warned about
+a missing local secret key. Package signature checks stayed enabled.
+Pausing the first run during guest tests caused a timeout. The complete
+rerun passed with one Cargo job, 1.25 CPUs, 1,792 MiB of memory and no
+external network. These are local checks of the Arch workflow.
+
+The QEMU runs used unprivileged software emulation without guest networking.
+The guest root used signed Arch packages from the 26 October snapshot,
+the matching 7.2.11 kernel and the runner's separate initramfs. Some chroot
+post-install hooks reported missing virtual filesystems or catalog entries.
+The VM booted with the separately generated initramfs. The first lifecycle
+attempt timed out querying the old daemon while the CI image was still
+unpacking. A fresh guest using the same package hashes and deadlines passed
+in isolation. The installed 0.2.0 service returned 100 of 144 packages on
+the first page. Both clients refused an incompatible service.
+
+The local tests do not cover GitHub-hosted runners, a signed Waffle release,
+a desktop session or installation on physical hardware.
+
 ## Arch upgrades and backend cleanup on Foundation 0.1.1 — 30 November 2026
 
 The [signed HTTP fixture](validation/flatpak-cached-2026-11-30.json) reports

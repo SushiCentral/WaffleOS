@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "scoped_sudoers_rule": "passed",
+    "transaction_status_nonroot_denied": "passed",
+    "nonroot_apply_denied": "passed",
+    "other_user_sudo_denied": "passed",
+    "other_user_progress_sudo_denied": "passed",
+    "same_plan_wrong_digest_rejected": "passed",
+    "same_version_changed_repository_digest_rejected": "passed",
+    "stale_plan_rejected": "passed",
+    "progress_stale_plan_rejected_without_events": "passed",
+    "external_lock_preserved": "passed",
+    "progress_authorized_upgrade": {
+      "from": "1.0-1",
+      "to": "2.0-1",
+      "events": [
+        "commit_started",
+        "applying",
+        "committed"
+      ],
+      "sha256": "85cc7b173fa8e9524cf4e87c0e842c1517edc4ce12e07377c4759b1805759e03"
+    },
+    "vm_cli_stale_replay_after_committed_journal": {
+      "approval_from": "1.0-1",
+      "current_version": "2.0-1",
+      "prior_journal": "committed",
+      "status_fallback": "committed"
+    },
+    "legacy_authorized_upgrade": {
+      "from": "2.0-1",
+      "to": "3.0-1",
+      "sha256": "61776663903ef33ca8fc1ee40c30b78e62dde391770a32a9c26300a9cd120c56",
+      "journal": "committed"
+    },
+    "progress_backpressure_did_not_cancel_commit": {
+      "pipe_prefilled_bytes": 65536,
+      "package_version": "4.0-1",
+      "journal": "committed",
+      "lock_released": true
+    },
+    "progress_interruption_and_recovery_gate": {
+      "events": [
+        "commit_started",
+        "applying"
+      ],
+      "journal": "in-progress",
+      "lock_preserved": true,
+      "retry_exit_code": 25
+    },
+    "partial_journal_status_read_only": "passed",
+    "direct_interruption_fixture_reset": "passed",
+    "vm_cli_confirmed_commit": {
+      "from": "4.0-1",
+      "to": "5.0-1",
+      "sha256": "4b43729f9c20d417ccf3994a155e17acd92442935b390b9ddd544dfd292d6e5f",
+      "journal": "committed"
+    },
+    "vm_cli_interruption_and_recovery": {
+      "events_before_interruption": [
+        "VM upgrade: starting commit.",
+        "VM upgrade: applying packages."
+      ],
+      "helper_pid_interrupted": 508,
+      "journal": "in-progress",
+      "lock_preserved": true,
+      "status_fallback": "recovery_required",
+      "retry_exit_code": 25
+    }
+  },
+  "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+  "source_note": "Guest components match d069418. The unrelated transaction coordinator was updated after the guest tools were staged."
+}

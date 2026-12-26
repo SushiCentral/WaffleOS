@@ -7,6 +7,31 @@ See [Testing](../../docs/TESTING.md) for dated results, including the
 [first native run](../../docs/validation/arch-2026-10-21.json) and
 [system cache test](../../docs/validation/flatpak-cached-2026-11-30.json).
 
+## Keeping local runs small
+
+The portable checks need no Docker images. For local Arch checks, reuse image
+tags when rebuilding and run one suite at a time. The Flatpak image contains
+the ordinary native tools and can also run `python scripts/validate_package.py`.
+The system-tests image adds QEMU for the optional guests. A separate package
+image is convenient for a dedicated build but unnecessary for this setup.
+Rebuild the base and any derived images when the source changes. Each image
+contains a copy of the source. For one revision, all three guest tests can
+share a single system-tests image and use separate containers.
+
+`docker system df -v` shows shared image layers and each container's writable
+data. A stopped container can hold build products, reports or a VM disk.
+Save the reports and archives you want before removing a test container.
+For a quick disposable run where you only need console output, use `--rm`.
+Avoid global pruning on a shared machine.
+
+For example, after building the Flatpak image, run this smoke check from the
+project root. The limits apply to this container only. They do not limit image
+builds or other containers.
+
+```sh
+docker run --rm --init --network=none --cap-drop=ALL --security-opt=no-new-privileges --cpus=1 --memory=2g --pids-limit=256 --env CARGO_BUILD_JOBS=1 --env CARGO_NET_OFFLINE=true waffle-arch-flatpak-validation:local python scripts/validate_arch.py
+```
+
 ## Existing Arch VM
 
 Use an ordinary user with stable Rust >=1.94, Cargo, rustfmt, Clippy, Python
@@ -53,7 +78,7 @@ below, then the optional fixture image:
 ```text
 docker build --file validation/arch/Dockerfile --tag waffle-arch-validation:local .
 docker build --file validation/arch/Dockerfile.flatpak --tag waffle-arch-flatpak-validation:local .
-docker run --name waffle-flatpak-validation --network=none --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2 --env CARGO_NET_OFFLINE=true --env WAFFLE_DISPOSABLE_FLATPAK_TESTS=1 waffle-arch-flatpak-validation:local
+docker run --init --name waffle-flatpak-validation --env CARGO_BUILD_JOBS=1 --network=none --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2 --env CARGO_NET_OFFLINE=true --env WAFFLE_DISPOSABLE_FLATPAK_TESTS=1 waffle-arch-flatpak-validation:local
 ```
 
 The optional build installs prerequisites and fetches locked crates only inside
@@ -86,7 +111,7 @@ start an isolated shell in a fresh container. This fixture configures a
 synthetic system remote inside the container only.
 
 ```text
-docker run --name waffle-flatpak-system --network=none --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 -it waffle-arch-flatpak-validation:local bash
+docker run --init --name waffle-flatpak-system --cpus=2 --memory=4g --pids-limit=256 --env CARGO_BUILD_JOBS=1 --network=none --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 -it waffle-arch-flatpak-validation:local bash
 ```
 
 Run the following commands in that shell. Setup needs container root. Validation
@@ -116,7 +141,7 @@ Once authorized and Docker Desktop's Linux engine is available:
 
 ```text
 docker build --file validation/arch/Dockerfile --tag waffle-arch-validation:local .
-docker run --name waffle-arch-validation --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2 waffle-arch-validation:local
+docker run --init --name waffle-arch-validation --env CARGO_BUILD_JOBS=1 --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2 waffle-arch-validation:local
 ```
 
 Use a different container name if one already exists; do not replace it. The
@@ -163,11 +188,11 @@ actual upgrade execution, Btrfs or recovery.
 
 ## Development package validation
 
-The existing native environment also supports packaging without installing:
+Reuse the [Flatpak image](#signed-user-scope-flatpak-cache-fixture) from
+the same revision for an offline package build. No extra image is required.
 
 ```text
-docker build --file validation/arch/Dockerfile.package --tag waffle-arch-package:local .
-docker run --name waffle-arch-package-review --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2 waffle-arch-package:local
+docker run --init --name waffle-arch-package-review --network=none --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2 --env CARGO_BUILD_JOBS=1 --env CARGO_NET_OFFLINE=true waffle-arch-flatpak-validation:local python scripts/validate_package.py
 ```
 
 Use a new container name if one exists. This reuses the already-built local Arch
@@ -177,6 +202,16 @@ PKGBUILD, `.SRCINFO`, manifest and validation report under the container's
 `.local/arch-package/<UTC timestamp>/`. Retain/copy the exact artifact directory
 printed by the run; do not copy the source/build target tree unnecessarily.
 See [packaging](../../packaging/README.md) for scope and VM install/removal steps.
+
+## Shared guest image
+
+Build this once per source revision after building the native validation
+image. Each of the three guest commands below starts from this same image.
+Run one guest at a time. Keep the container until you have saved its evidence.
+
+```text
+docker build --file validation/arch/Dockerfile.system-tests --build-arg BASE_IMAGE=waffle-arch-validation:local --tag waffle-arch-system:local .
+```
 
 ## Installed package and API upgrade guest
 
@@ -189,8 +224,7 @@ packages. QEMU runs as UID 10001 with no network device, host disk or shared
 workspace.
 
 ```text
-docker build --file validation/arch/Dockerfile.system-tests --build-arg BASE_IMAGE=waffle-arch-validation:local --tag waffle-arch-system:local .
-docker create --name waffle-api-upgrade --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=4g --cpus=2 waffle-arch-system:local python scripts/validate_system.py --package /tmp/previous.pkg.tar.zst --upgrade /tmp/current.pkg.tar.zst
+docker create --init --pids-limit=1024 --env CARGO_BUILD_JOBS=1 --name waffle-api-upgrade --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=4g --cpus=2 waffle-arch-system:local python scripts/validate_system.py --package /tmp/previous.pkg.tar.zst --upgrade /tmp/current.pkg.tar.zst
 docker cp .local/vm-inputs/waffle-foundation-0.1.1-1-x86_64.pkg.tar.zst waffle-api-upgrade:/tmp/previous.pkg.tar.zst
 docker cp .local/vm-inputs/waffle-foundation-0.2.0-1-x86_64.pkg.tar.zst waffle-api-upgrade:/tmp/current.pkg.tar.zst
 docker start --attach waffle-api-upgrade
@@ -206,7 +240,12 @@ archive specified by `--package`.
 
 Use fresh container names and inspect the reported `validation.json` and
 `serial.log`. A provisioning failure before boot leaves the guest checks
-unexecuted. Keep package signature verification enabled.
+unexecuted. Keep package signature verification enabled. Use `--init` so
+orphaned helper processes get reaped during provisioning. Rebuild the test
+image if the guest kernel no longer matches the modules in the container.
+For reproducibility the December validation used the signed Arch archive for
+26 October 2026 with kernel 7.2.11-arch1-1. That snapshot is for reproducing
+the historical fixture only.
 
 ## Backend cgroup guest
 
@@ -217,11 +256,10 @@ owned by the backend's cgroup, including after the backend leader exits.
 The [QEMU report](../../docs/validation/backend-cgroup-2026-11-30.json) records
 successful cleanup after leader exit, timeout, output overflow, and cancellation.
 
-With the native Arch validation image available as `waffle-arch-validation:local`:
+Use the [shared guest image](#shared-guest-image) for this test.
 
 ```text
-docker build --file validation/arch/Dockerfile.system-tests --build-arg BASE_IMAGE=waffle-arch-validation:local --tag waffle-arch-backend-cgroup:local .
-docker run --name waffle-arch-backend-cgroup --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=4g --cpus=2 waffle-arch-backend-cgroup:local python scripts/validate_system.py --backend-cgroup
+docker run --init --pids-limit=1024 --env CARGO_BUILD_JOBS=1 --name waffle-arch-backend-cgroup --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=4g --cpus=2 waffle-arch-system:local python scripts/validate_system.py --backend-cgroup
 ```
 
 The runner stages a Rust test executable and boots a disposable guest without
@@ -238,11 +276,10 @@ The fixture uses a scoped guest sudo rule and preloads its generated archives.
 The guest helper refuses downloads and checks the archives against the
 approved SHA-256 digests. The synthetic repository has no release-signing policy.
 
-With the native Arch validation image available as `waffle-arch-validation:local`:
+Use the [shared guest image](#shared-guest-image) for this test.
 
 ```text
-docker build --file validation/arch/Dockerfile.system-tests --build-arg BASE_IMAGE=waffle-arch-validation:local --tag waffle-arch-upgrade-vm:local .
-docker run --name waffle-arch-authorized-upgrade --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=4g --cpus=2 waffle-arch-upgrade-vm:local python scripts/validate_system.py --authorized-upgrade
+docker run --init --pids-limit=1024 --env CARGO_BUILD_JOBS=1 --name waffle-arch-authorized-upgrade --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=4g --cpus=2 waffle-arch-system:local python scripts/validate_system.py --authorized-upgrade
 ```
 
 The container provisions the guest from Arch packages. The test VM has no

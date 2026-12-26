@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "checks": [
+    {
+      "name": "cached Flatpak adapter and metadata",
+      "exit_code": 0,
+      "seconds": 0.718
+    },
+    {
+      "name": "current client and daemon build",
+      "exit_code": 0,
+      "seconds": 0.266
+    }
+  ],
+  "observations": {
+    "cold_cached_exit_code": 0,
+    "cold_http_requests": 0,
+    "warm_catalog_sha256": "db84c43599ba3899c0c852264b8ae664ae306e05e26ea6fe95ad0394101738fd",
+    "gpg_verification": "enabled",
+    "scope": "user",
+    "server_stopped_cached_read": "passed",
+    "flatpak_installed_inventory": {
+      "scope": "user",
+      "count": 0
+    },
+    "native_client_daemon": "passed",
+    "system_package": "core/bash",
+    "installed_packages": 309,
+    "installed_inventory": {
+      "status": "passed",
+      "count": 309,
+      "first_page": 100
+    },
+    "available_updates": 0,
+    "available_updates_truncated": false,
+    "pacman_updates_exit_code": 1,
+    "upgrade_preview": {
+      "status": "resolved",
+      "additions": 0,
+      "removals": 0,
+      "replacements": 0,
+      "database_unchanged": true
+    },
+    "socket_mode": "0600",
+    "directory_mode": "0700",
+    "flatpak_package": "org.example.WaffleTest/x86_64/stable",
+    "malformed_protocol": "passed",
+    "duplicate_start": "passed",
+    "sigterm_sigint_cleanup": "passed",
+    "path_collision_preserved": "passed",
+    "unsafe_runtime_refused": "passed",
+    "cached_client_daemon": "passed"
+  },
+  "limitations": [
+    "Synthetic signed loopback HTTP catalog, not Flathub/public upstream compatibility.",
+    "No application/runtime install, system Flatpak catalog, systemd session, boot or recovery validation.",
+    "Successful offline use of this populated cache is not a general --cached offline guarantee.",
+    "The initial cached read occurs after remote-add, which may already populate the cache."
+  ],
+  "versions": {
+    "flatpak": "Flatpak 1.18.4",
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27) (Arch Linux rust 1:1.99.1-1)"
+  },
+  "finished_utc": "2026-12-26T18:57:46.005720+00:00",
+  "source_commit": "d0694181fb249613521d26a4b7943458014fc6e6"
+}

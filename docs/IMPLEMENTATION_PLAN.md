@@ -206,9 +206,9 @@ The [27 October report](SESSION_REPORT-2026-10-27.md) covers API 2 inventory and
 packaging. The [follow-up](SESSION_REPORT-2026-10-27-transactions.md) records
 the step 3 contract, simulated-backend tests and a failed package-upgrade
 attempt. That attempt stopped before boot at Arch package signature checks.
-Check [Testing](TESTING.md) for later results. An installed API upgrade and
-GitHub-hosted execution each require their own evidence. Step 4 is the next
-feature stage.
+The [December guest](validation/system-vm-upgrade-2026-12-26.json) completed
+the installed API upgrade. [Testing](TESTING.md) tracks the combined checks.
+GitHub-hosted execution remains pending. Step 4 is the next feature stage.
 
 No dates are promised for later stages: completion gates determine readiness.
 Snap, AUR integration, ARM64 releases, custom kernels/compositors and cloud

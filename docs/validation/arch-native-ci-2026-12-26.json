@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "started_utc": "2026-12-26T19:19:36.891882+00:00",
+  "status": "passed",
+  "checks": [
+    {
+      "name": "runner safety",
+      "exit_code": 0,
+      "seconds": 1.271
+    },
+    {
+      "name": "formatting",
+      "exit_code": 0,
+      "seconds": 0.518
+    },
+    {
+      "name": "clippy",
+      "exit_code": 0,
+      "seconds": 98.038
+    },
+    {
+      "name": "locked build",
+      "exit_code": 0,
+      "seconds": 79.944
+    },
+    {
+      "name": "offline upgrade-preview ALPM fixtures",
+      "exit_code": 0,
+      "seconds": 5.587
+    },
+    {
+      "name": "unit and protocol tests",
+      "exit_code": 0,
+      "seconds": 61.166
+    },
+    {
+      "name": "native pacman",
+      "exit_code": 0,
+      "seconds": 4.988
+    },
+    {
+      "name": "native Flatpak installed scopes",
+      "exit_code": 0,
+      "seconds": 0.367
+    }
+  ],
+  "observations": {
+    "flatpak_installed_inventory": {
+      "scope": "system",
+      "count": 0
+    },
+    "native_client_daemon": "passed",
+    "system_package": "core/bash",
+    "installed_packages": 288,
+    "installed_inventory": {
+      "status": "passed",
+      "count": 288,
+      "first_page": 100
+    },
+    "available_updates": 0,
+    "available_updates_truncated": false,
+    "pacman_updates_exit_code": 1,
+    "upgrade_preview": {
+      "status": "resolved",
+      "additions": 0,
+      "removals": 0,
+      "replacements": 0,
+      "database_unchanged": true
+    },
+    "socket_mode": "0600",
+    "directory_mode": "0700",
+    "malformed_protocol": "passed",
+    "duplicate_start": "passed",
+    "sigterm_sigint_cleanup": "passed",
+    "path_collision_preserved": "passed",
+    "unsafe_runtime_refused": "passed"
+  },
+  "limitations": [
+    "Container runs do not validate VM boot, systemd, cross-user credentials or recovery.",
+    "Flatpak catalog reads are tested only when an existing remote is explicitly selected; local inventory is checked separately when the tool exists."
+  ],
+  "versions": {
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22) (Arch Linux rust 1:1.101.0-1)",
+    "cargo": "cargo 1.101.0 (6b5fa4792 2026-12-16) (Arch Linux rust 1:1.101.0-1)",
+    "pacman": ".--.                  Pacman v7.1.0 - libalpm v16.0.1\n/ _.-' .-.  .-.  .-.   Copyright (C) 2006-2025 Pacman Development Team\n\\  '-. '-'  '-'  '-'   Copyright (C) 2002-2006 Judd Vinet\n '--'\n                       This program may be freely redistributed under\n                       the terms of the GNU General Public License.",
+    "flatpak": "Flatpak 1.18.6"
+  },
+  "finished_utc": "2026-12-26T19:23:53.578715+00:00",
+  "source_commit": "d0694181fb249613521d26a4b7943458014fc6e6"
+}

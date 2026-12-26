@@ -98,7 +98,8 @@ isolated QEMU guest recorded at
 `../docs/validation/system-vm-upgrade-2026-10-25.json`. This build guide remains
 non-mutating; repeat package transactions only in a disposable VM.
 The current 0.2.0/API 2 transition needs matching client/daemon binaries and an
-explicit service restart. Use the
+explicit service restart. The [December guest](../docs/validation/system-vm-upgrade-2026-12-26.json)
+verified this transition and the refusal of incompatible clients. Use the
 [package upgrade guest](../validation/arch/README.md#installed-package-and-api-upgrade-guest)
 to validate the transition.
 

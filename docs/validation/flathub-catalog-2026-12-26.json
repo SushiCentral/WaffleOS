@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "source_commit": "d0694181fb249613521d26a4b7943458014fc6e6",
+  "package_sha256": "0d519ae1ae7bee8648c149a2e8ea866b6cee038ce01af603f0f5e097c2881730",
+  "platform": "Disposable x86-64 Arch Linux container, Flatpak 1.18.4",
+  "scope": "system",
+  "remote": "flathub",
+  "gpg_verify": true,
+  "gpg_verify_summary": true,
+  "remote_config_hash_unchanged": true,
+  "reader_uid": 10001,
+  "rows": 3608,
+  "catalog_sha256": {
+    "cached": "a68e826aa4ad4c16346a2dfc70122d0cfad9c58d25a7df43cdec505416dfbafc",
+    "offline": "a68e826aa4ad4c16346a2dfc70122d0cfad9c58d25a7df43cdec505416dfbafc",
+    "warm": "a68e826aa4ad4c16346a2dfc70122d0cfad9c58d25a7df43cdec505416dfbafc"
+  },
+  "offline_interfaces": [
+    "lo"
+  ],
+  "packaged_service_offline": {
+    "flatpak_installed_inventory": {
+      "scope": "system",
+      "count": 0
+    },
+    "native_client_daemon": "passed",
+    "system_package": "core/bash",
+    "installed_packages": 309,
+    "installed_inventory": {
+      "status": "passed",
+      "count": 309,
+      "first_page": 100
+    },
+    "available_updates": 0,
+    "available_updates_truncated": false,
+    "pacman_updates_exit_code": 1,
+    "upgrade_preview": {
+      "status": "resolved",
+      "additions": 0,
+      "removals": 0,
+      "replacements": 0,
+      "database_unchanged": true
+    },
+    "socket_mode": "0600",
+    "directory_mode": "0700",
+    "flatpak_package": "app.organicmaps.desktop/x86_64/stable",
+    "malformed_protocol": "passed",
+    "duplicate_start": "passed",
+    "sigterm_sigint_cleanup": "passed",
+    "path_collision_preserved": "passed",
+    "unsafe_runtime_refused": "passed"
+  },
+  "limitations": [
+    "Existing warmed cache in one disposable installation. No application installation or cold-cache availability claim."
+  ]
+}

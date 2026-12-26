@@ -4,7 +4,7 @@
 
 The current development line is Foundation 0.2.0 / local API 2. Windows supports
 portable checks; an ordinary-user Arch environment supplies native backends.
-The 0.1.1 package/service lifecycle passed in a disposable direct-kernel QEMU
+The 0.1.1 to 0.2.0 service upgrade passed in a disposable direct-kernel QEMU
 guest. It did not test GRUB, Btrfs, the installer or a desktop. Historical setup
 notes and version-specific results remain in [TESTING.md](TESTING.md).
 

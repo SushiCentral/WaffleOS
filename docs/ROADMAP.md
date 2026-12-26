@@ -26,6 +26,9 @@ The detailed sequence, rationale and completion gates are in
   tested with simulated backends. Consent binds an exact plan revision; changed
   plans need review and uncertain outcomes quarantine new execution. The daemon
   has no writable operation. See [TRANSACTIONS.md](TRANSACTIONS.md).
+- The [0.1.1 to 0.2.0 package upgrade](validation/system-vm-upgrade-2026-12-26.json)
+  passed in an isolated Arch guest. The old service stayed active until
+  restart. Both clients refused incompatible API versions.
 
 ## Disposable VM experiments
 
@@ -87,10 +90,9 @@ test binaries. The normal Arch package runs the read-only daemon.
 
 ## Partial / next
 
-1. Validate the installed 0.1.1-to-0.2.0 upgrade separately from the synthetic
-   Arch upgrade. The [27 October attempt](SESSION_REPORT-2026-10-27-transactions.md)
-   stopped during provisioning at signature verification. Check [Testing](TESTING.md)
-   for subsequent runs. Repeat installed upgrade validation before releases.
+1. Repeat the installed package lifecycle and API transition tests before releases.
+   The [27 October attempt](SESSION_REPORT-2026-10-27-transactions.md) stopped
+   before boot. The [December rerun](TESTING.md) completed the transition.
 2. Extend catalog checks across user and system installations, with explicit
    remote selection and no silent changes to remote configuration.
 3. Integrate delegated cgroup ownership with the packaged service and define

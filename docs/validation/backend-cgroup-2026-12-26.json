@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "delegated_cgroup_test": {
+      "test": "process::tests::delegated_cgroup_stops_detached_backend_descendants",
+      "unit": "waffle-backend-cgroup-test.service",
+      "exit_code": 0,
+      "output": "stdout:\n\nrunning 1 test\ndelegated cgroup fixture verified mode=success pid=284\ndelegated cgroup fixture verified mode=timeout pid=288\ndelegated cgroup fixture verified mode=overflow pid=291\ndelegated cgroup fixture verified mode=cancel pid=295\ndelegated_cgroup_stops_detached_backend_descendants: PASS\ntest process::tests::delegated_cgroup_stops_detached_backend_descendants ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 11.70s\n\n\nstderr:\n",
+      "output_truncated": false,
+      "status": "passed"
+    }
+  },
+  "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+  "source_note": "Guest components match d069418. The unrelated transaction coordinator was updated after the guest tools were staged."
+}
