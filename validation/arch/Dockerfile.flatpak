@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-# Optional signed-cache fixture environment; build the standard local image first.
+# Shared environment for the read-only cache and opt-in transaction fixtures.
 FROM waffle-arch-validation:local
 USER root
-RUN pacman -Syu --noconfirm --needed flatpak gnupg
+RUN pacman -Syu --noconfirm --needed flatpak gnupg python-gobject
+# Stage only the fixed test helpers. They are never copied into a product package.
+RUN install -d -m755 /opt/waffle-tests && \
+    install -m644 scripts/flatpak_vm.py scripts/flatpak_vm_fixture.py scripts/flatpak_vm_http.py /opt/waffle-tests/
 USER 10001:10001
 # Fetch locked build/test dependencies before running without external networking.
 RUN cargo fetch --locked
-CMD ["bash", "-e", "-c", "python scripts/validate_arch.py && python scripts/validate_flatpak_fixture.py"]
+CMD ["bash", "-e", "-c", "python scripts/validate_arch.py && python scripts/validate_flatpak_fixture.py && if [ \"$WAFFLE_FLATPAK_TRANSACTION_TESTS\" = 1 ]; then python scripts/validate_flatpak_container.py; fi"]

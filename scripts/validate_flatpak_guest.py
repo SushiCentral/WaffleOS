@@ -52,17 +52,22 @@ def stage(tests: Path, workspace: Path) -> None:
 def parse_result(result: subprocess.CompletedProcess) -> dict:
     text = result.stdout or ""
     native.require(len(text) <= 65536 and result.returncode == 0
+                   and text.splitlines().count(f"{TEST}: BEGIN") == 1
                    and text.splitlines().count(f"{TEST}: PASS") == 1
                    and re.search(r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;", text)
                    and tuple(re.findall(r"(?m)^phase: (.+)$", text)) == PHASES,
                    "Flatpak lifecycle test did not complete all phases.")
-    counts = re.findall(r"(?m)^Flatpak completed (\d+) operations, reported (\d+) bytes, served (\d+) bytes$", text)
+    _, _, evidence = text.partition(f"{TEST}: BEGIN\n")
+    evidence, end, _ = evidence.partition(f"{TEST}: PASS\n")
+    native.require(end and tuple(re.findall(r"(?m)^phase: (.+)$", evidence)) == PHASES,
+                   "Missing or out-of-order Flatpak lifecycle markers.")
+    counts = re.findall(r"(?m)^Flatpak completed (\d+) operations, reported (\d+) bytes, served (\d+) bytes$", evidence)
     native.require([int(n) for n, _, _ in counts] == [2, 1, 1], "Unexpected operation counts.")
     payloads = [int(n) for _, _, n in counts]
     native.require(payloads[0] >= 384 * 1024 and payloads[1] >= 384 * 1024 and payloads[2] == 0
-                   and text.splitlines().count("Flatpak payload refused by fixture") == 2,
+                   and evidence.splitlines().count("Flatpak payload refused by fixture") == 2,
                    "Missing HTTP transfer or refusal evidence.")
-    live = re.findall(r"(?m)^live progress: event (\d+), operation (\d+), bytes (\d+)$", text)
+    live = re.findall(r"(?m)^live progress: event (\d+), operation (\d+), bytes (\d+)$", evidence)
     native.require(len(live) == len(TRANSFERS) and all(int(seq) > 0 for seq, _, _ in live)
                    and [int(op) for _, op, _ in live] == [2, 1, 1, 2]
                    and int(live[0][2]) > 0 and int(live[2][2]) > 0,
@@ -126,7 +131,7 @@ def check_peers() -> dict[str, str]:
     return {"other_user": "filesystem_denied", "root": "connection_closed_before_request"}
 
 
-def lifecycle(command: list[str]) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
+def lifecycle(command: list[str], *, probe_accounts: bool) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
     """Report allowlisted progress only. Never echo raw diagnostics or secrets."""
     deadline = time.monotonic() + 630
     peers = {}
@@ -148,16 +153,16 @@ def lifecycle(command: list[str]) -> tuple[subprocess.CompletedProcess, dict[str
                     native.require(len(capture) <= 65536, "Flatpak test output exceeded its limit.")
                     for phase in PHASES:
                         if phase not in announced and f"phase: {phase}\n".encode() in capture:
-                            if phase == "client-reconnected":
+                            if probe_accounts and phase == "client-reconnected":
                                 peers = check_peers()
                                 print("Flatpak guest verified isolation from other accounts", flush=True)
-                            print(f"Flatpak guest completed {phase}", flush=True)
+                            print(f"Flatpak lifecycle completed {phase}", flush=True)
                             announced.add(phase)
             status = process.wait(timeout=max(1, deadline - time.monotonic()))
             return subprocess.CompletedProcess(command, status, capture.decode("utf-8")), peers
         finally:
-            # Only the disposable systemd-run client is ours to stop here.
-            # The guest unit has its own cgroup, timeout and shutdown boundary.
+            # Stop only our test process. The guest unit has its own cgroup
+            # and timeout. Container runs have a disposable PID namespace.
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
@@ -186,7 +191,7 @@ def guest() -> int:
         result, peers = lifecycle([
             *base, "--unit=waffle-flatpak-test.service", "/opt/waffle-tests/waffle-flatpak-tests",
             TEST, "--ignored", "--exact", "--nocapture",
-        ])
+        ], probe_accounts=True)
         report["observations"] = {
             "phases": [line for line in PHASES if f"phase: {line}" in result.stdout.splitlines()],
             "test_exit": result.returncode,

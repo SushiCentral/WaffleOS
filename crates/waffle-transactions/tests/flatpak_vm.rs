@@ -107,13 +107,16 @@ async fn execute(coordinator: &Client, review: &Record) -> Result<Record, Failur
 #[tokio::test]
 #[ignore = "requires a disposable offline Flatpak guest and a fresh private test account"]
 async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
+    // A single-threaded libtest may leave its test name on the same line as
+    // the first print. Start a separate line for the structured evidence.
+    println!("\nsigned_flatpak_lifecycle: BEGIN");
     assert_eq!(geteuid().as_raw(), 10001);
     let args = std::fs::read_to_string("/proc/cmdline").map_err(|_| Failure::Unsupported)?;
     let marked = |marker: &str| args.split_whitespace().any(|a| a == marker);
     assert!(
         (marked("waffle.validation=1") && marked("waffle.flatpak-test=1"))
             || (Path::new("/.dockerenv").is_file()
-                && std::env::var("WAFFLE_DISPOSABLE_FLATPAK_TESTS").as_deref() == Ok("1"))
+                && std::env::var("WAFFLE_FLATPAK_TRANSACTION_TESTS").as_deref() == Ok("1"))
     );
     let read = async |what| fixture(what).await.map_err(|_| Failure::Planning);
     assert!(read("inventory").await?.is_empty());

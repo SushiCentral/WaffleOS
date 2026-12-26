@@ -55,7 +55,7 @@ def boundary() -> None:
     guest = {"waffle.validation=1", "waffle.flatpak-test=1"} <= args and Path(
         "/proc/1/comm").read_text().strip() == "systemd"
     container = (Path("/.dockerenv").is_file()
-                 and os.environ.get("WAFFLE_DISPOSABLE_FLATPAK_TESTS") == "1")
+                 and os.environ.get("WAFFLE_FLATPAK_TRANSACTION_TESTS") == "1")
     require(guest or container, "Disposable Flatpak fixture marker missing.")
     home = ROOT.parent.lstat()
     require(stat.S_ISDIR(home.st_mode) and home.st_uid == 10001

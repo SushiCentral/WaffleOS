@@ -42,7 +42,7 @@ jobs:
         run: python -m unittest discover -s scripts/tests -v
 
   arch:
-    name: Native Arch reads, lifecycle and Flatpak cache
+    name: Native Arch reads, lifecycle and signed Flatpak tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -58,4 +58,5 @@ jobs:
           docker run --name waffle-ci-arch --network=none --cap-drop=ALL
           --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2
           --env CARGO_NET_OFFLINE=true --env WAFFLE_DISPOSABLE_FLATPAK_TESTS=1
+          --env WAFFLE_FLATPAK_TRANSACTION_TESTS=1
           waffle-arch-flatpak-validation:local

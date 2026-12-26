@@ -46,7 +46,8 @@ cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu --locke
 Cross-checking does not execute Linux tests or create a bootable image.
 Run `cargo test -p waffle-transactions --locked` for the coordinator and
 simulated backend. Linux also tests journal locking, runtime shutdown and
-the private transaction protocol. The [signed guest](../validation/arch/README.md#per-user-flatpak-transaction-guest)
+the private transaction protocol. The [offline container](../validation/arch/README.md#signed-flatpak-transaction-container)
+runs the same test-only adapter without booting a VM. The [signed guest](../validation/arch/README.md#per-user-flatpak-transaction-guest)
 runs the opt-in libflatpak lifecycle as a fresh user in QEMU. It never
 modifies the host installation. See [TRANSACTIONS.md](TRANSACTIONS.md) for
 the test-only API and current limitations.

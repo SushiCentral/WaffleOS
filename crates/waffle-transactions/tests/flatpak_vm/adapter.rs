@@ -107,8 +107,8 @@ async fn invoke<T: DeserializeOwned>(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(matches!(mode, "plan" | "verify" | "inventory"));
-    if std::env::var("WAFFLE_DISPOSABLE_FLATPAK_TESTS").as_deref() == Ok("1") {
-        command.env("WAFFLE_DISPOSABLE_FLATPAK_TESTS", "1");
+    if std::env::var("WAFFLE_FLATPAK_TRANSACTION_TESTS").as_deref() == Ok("1") {
+        command.env("WAFFLE_FLATPAK_TRANSACTION_TESTS", "1");
     }
     let mut child = command.spawn()?;
     let mut input = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;

@@ -60,6 +60,31 @@ an unsupported host fails before creating reports or launching any process.
 When Flatpak is installed, local installed-inventory checks run for both scopes
 without adding a remote or installing an application.
 
+## Signed Flatpak transaction container
+
+The same image used by the [cache fixture](#signed-user-scope-flatpak-cache-fixture)
+can run a per-user install, update and removal in a fresh, network-isolated
+container. Build both images in the cache instructions once for your revision.
+The transaction test has its own explicit opt-in. The cache flag alone never
+starts it.
+
+```sh
+docker run --rm --init --network=none --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 --cpus=1 --memory=2g --env CARGO_BUILD_JOBS=1 --env CARGO_NET_OFFLINE=true --env WAFFLE_FLATPAK_TRANSACTION_TESTS=1 waffle-arch-flatpak-validation:local python scripts/validate_flatpak_container.py
+```
+
+The command runs only the transaction checks and discards the container on
+exit. To retain the small report, replace `--rm` with a unique `--name`
+and copy only the printed JSON path under `/home/waffle/source/.local/validation/`.
+The setup creates a private repository and a disposable signing key. Never
+publish a container, key, home or journal from these tests.
+
+The [workflow](../../.github/workflows/checks.yml) sets both fixture flags
+and uses the image's default command. It runs native checks, the cache
+fixture and then the transaction test in order. The container covers client
+reconnects and journal restart. The [QEMU guest](#per-user-flatpak-transaction-guest)
+adds systemd and real cross-user credential probes. Neither path requires a
+host application install.
+
 ## Signed user-scope Flatpak cache fixture
 
 `scripts/validate_flatpak_fixture.py` refuses non-Linux, root, missing explicit

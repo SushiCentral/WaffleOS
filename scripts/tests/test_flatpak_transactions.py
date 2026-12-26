@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import flatpak_vm as worker
 import flatpak_vm_http as transport
 import validate_flatpak_guest as guest
+import validate_flatpak_container as container
 import validate_system as vm
 
 
@@ -167,6 +168,8 @@ class BoundaryTests(unittest.TestCase):
 
     def test_guest_evidence_requires_all_phases_and_correct_operation_counts(self):
         output = "\n".join([
+            "test signed_flatpak_lifecycle ... ",
+            "signed_flatpak_lifecycle: BEGIN",
             *(f"phase: {name}" for name in guest.PHASES),
             *(f"Flatpak completed {n} operations, reported 0 bytes, served {b} bytes"
               for n, b in [(2, 400000), (1, 412345), (1, 0)]),
@@ -185,6 +188,9 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(observations["live_progress"][-1]["transfer"], "partial_install")
         self.assertTrue(observations["partial_install"]["blocked_after_restart"])
         for text in (output.replace("signed-install", "failed"),
+                     output.replace("signed_flatpak_lifecycle: BEGIN", ""),
+                     output.replace(": BEGIN", ": PASS"),
+                     output.replace("... \nsigned_", "... signed_"),
                      output.replace("completed 2", "completed 1"),
                      output.replace("1 passed", "0 passed"), output.replace("served 400000", "served 0"),
                      output.replace("Flatpak payload refused by fixture", "", 1),
@@ -211,6 +217,44 @@ class BoundaryTests(unittest.TestCase):
         artifact["target"]["kind"] = ["bin"]
         with self.assertRaises(vm.native.ValidationError):
             select()
+
+
+class ContainerTests(unittest.TestCase):
+    def test_cache_consent_never_enables_transaction_work(self):
+        for enabled in ("", "true", "yes", "0", "10"):
+            with patch.object(container.sys, "platform", "linux"), \
+                    patch.object(Path, "is_file", return_value=True), \
+                    patch.dict(os.environ, {"WAFFLE_DISPOSABLE_FLATPAK_TESTS": "1",
+                                           "WAFFLE_FLATPAK_TRANSACTION_TESTS": enabled}), \
+                    patch.object(worker, "boundary") as boundary, \
+                    patch.object(vm, "command") as command:
+                with self.assertRaisesRegex(vm.native.ValidationError, "consent"):
+                    container.preflight()
+                boundary.assert_not_called()
+                command.assert_not_called()
+
+    def test_refuses_reuse_privileges_or_missing_container(self):
+        for exists, reused, status in (
+            (False, False, ""), (True, True, ""), (True, False, ""),
+            (True, False, "NoNewPrivs:\t0\nCapEff:\t0000000000000000"),
+            (True, False, "NoNewPrivs:\t1\nCapEff:\t0000000000000001"),
+        ):
+            with patch.object(container.sys, "platform", "linux"), \
+                    patch.object(Path, "is_file", return_value=exists), \
+                    patch.dict(os.environ, {"WAFFLE_FLATPAK_TRANSACTION_TESTS": "1"}), \
+                    patch.object(worker, "boundary"), patch.object(os.path, "lexists", return_value=reused), \
+                    patch.object(Path, "read_text", return_value=status), \
+                    patch.object(vm.native, "preflight") as arch:
+                with self.assertRaises(vm.native.ValidationError):
+                    container.preflight()
+                arch.assert_not_called()
+
+    def test_evidence_directory_must_be_available_before_fixture_setup(self):
+        with patch.object(container, "preflight"), \
+                patch.object(Path, "mkdir", side_effect=PermissionError), \
+                patch.object(container, "run") as run, patch.object(sys, "stderr"):
+            self.assertEqual(container.main(), 1)
+            run.assert_not_called()
 
 
 class RecoveryTests(unittest.TestCase):
