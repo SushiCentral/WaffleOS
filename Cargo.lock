@@ -473,7 +473,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "waffle-client"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "nix",
  "serde_json",
@@ -484,16 +484,17 @@ dependencies = [
 
 [[package]]
 name = "waffle-config"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
  "toml",
  "waffle-core",
+ "waffle-system-api",
 ]
 
 [[package]]
 name = "waffle-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "nix",
  "serde",
@@ -501,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "waffle-logging"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -511,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "waffle-package-engine"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "nix",
  "tempfile",
@@ -523,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "waffle-system-api"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -532,8 +533,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "waffle-transactions"
+version = "0.2.0"
+dependencies = [
+ "nix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "waffle-core",
+ "waffle-system-api",
+]
+
+[[package]]
 name = "waffled"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "nix",
  "serde_json",

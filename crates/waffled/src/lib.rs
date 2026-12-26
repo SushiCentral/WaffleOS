@@ -64,6 +64,11 @@ impl Service {
                 .metadata(source, &id)
                 .await
                 .map(|package| Data::Metadata { package }),
+            Operation::Installed { query } => self
+                .engine
+                .installed(&query)
+                .await
+                .map(|results| Data::Installed { results }),
         };
         match result {
             Ok(data) => Response::success(request.id, data),

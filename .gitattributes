@@ -1,0 +1,2 @@
+# Keep source bundles and Linux tooling consistent across Windows/Linux checkouts.
+* text=auto eol=lf

@@ -33,7 +33,7 @@ ancestors such as `/run` remain part of the normal OS trust boundary.
   device. Stale sockets are not automatically removed.
 
 Backend process environments are cleared, then restore only fixed PATH/locale
-and HOME/XDG data/config/runtime paths needed by the user session. User-configured
+and HOME/XDG data/config/cache/runtime paths needed by the user session. User-configured
 repositories and remote data are still untrusted content. Origin labels identify
 configuration and do not certify publisher trust. No AUR/repository enabling,
 signature bypass, install flags, silent elevation, or arbitrary writes exist.
@@ -42,8 +42,9 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
 
 - Linux peer credentials, private filesystem paths, signals/cleanup, native pipe
   limits and process timeout handling passed in an ordinary-user Arch container
-  under WSL2. A real different-user denial test, full process-tree cancellation,
-  systemd sessions and VM lifecycle remain unverified.
+  under WSL2. The recorded 0.1.1 QEMU guest also passed real other-user/root denial,
+  user-manager restrictions and package/service lifecycle. This is version-specific
+  evidence, not a privileged-service audit or arbitrary process-tree supervision.
 - Same-UID processes share a trust domain; this cannot defend a user against a
   malicious process already running as that same user. Private path checks do
   not provide an openat-based race-free sandbox against that user or root.
@@ -56,19 +57,31 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
   Future mutations still require transaction-aware cancellation and recovery.
 - Pacman reads may race external package/database activity and return errors.
   There is no global database lock or recovery contract here.
+- Installed inventory is bounded to 100 items per response and uses the same read
+  gate/time/output limits. Each offset re-queries live databases; paging is not a
+  snapshot across concurrent external changes. Local pacman origin is unknown,
+  never inferred from a matching repository name. Flatpak scope is explicitly
+  selected by service configuration, not an arbitrary installation path in IPC.
 - Flatpak cached mode prefers local data, but may contact a configured server or
   write normal metadata caches. No telemetry is implemented; this is not a
   promise that upstream tools never use the network.
   A signed local file repository produced real CLI output on Flatpak 1.18.4,
   but did not populate the per-user summary cache required by `--cached`.
-  That native integration attempt failed safely; public/HTTP catalog behavior
-  remains unverified. The production service never adds or refreshes remotes.
+  That file-remote integration attempt failed safely. The separate 27 October
+  signed user-scope HTTP fixture passed cached adapter and client/daemon reads
+  after its loopback server stopped; it used private HOME/XDG state and an
+  ephemeral test key inside a network-isolated container. This does not establish
+  public/system catalog compatibility or general offline behavior. The production
+  service never adds or refreshes remotes.
+  `flatpak list --app` inventories the selected local scope without a remote;
+  catalog search remains disabled until an existing remote is selected.
 - CLI table parsers need recorded live fixtures across supported backend versions.
   Strict rejection may turn unfamiliar valid output into a safe failure.
 - No polkit policy, privileged helper, cross-user API, mutation approval, transaction
   queue, bootable rollback, service hardening audit, fuzzing or VM security review.
   A per-user unit now ships with conservative restrictions and offline syntax
-  validation; actual systemd startup/enforcement still needs VM verification.
+  validation; its 0.1.1 runtime restrictions and lifecycle passed in the recorded
+  disposable VM. New versions need their own package/upgrade validation.
 - Cargo.lock records versions; it is not a dependency security audit. Original
   Waffle code uses Apache 2.0. Dependency/component license obligations remain
   separate and must be inventoried before binary/image redistribution.
@@ -81,6 +94,8 @@ contains a user unit, with no root unit, install hooks, presets or wants-links.
 The daemon retains runtime-directory validation and inode-checked cleanup.
 No-new-privileges and process restrictions are requested by the unit; no claim
 is made that static verification establishes their runtime enforcement.
+The separate 0.1.1 VM evidence exercised these requested restrictions in a real
+user manager. Package signatures/release repository verification remain deferred.
 
 Source bundles have an explicit file/directory allowlist and actual checksum;
 private `.local` data, Git state, build outputs and environment files are excluded.
@@ -92,6 +107,14 @@ unreviewed expressions or missing/tampered notices. This is a concrete inventory
 not a complete legal or supply-chain audit, and system/OS-image obligations remain.
 
 ## Before allowing mutations
+
+The internal `waffle-transactions` library tests consent bound to a complete plan
+revision, revalidation, duplicate requests, coordinator-owned workers, durable
+execution phases and conservative unknown outcomes. It has no daemon registration
+or production backend. Approval grants no OS authority. Its Linux journal is
+private local state, not an audit trail against the owning UID/root. Uncertainty
+quarantines further work; native verified reconciliation and backend ownership
+remain prerequisites. See [TRANSACTIONS.md](TRANSACTIONS.md).
 
 Keep a narrow root-owned helper separate from the per-user reader. Select and
 test Linux OS authorization (for example polkit) for each typed action; bind

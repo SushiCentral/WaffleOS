@@ -92,11 +92,13 @@ def inspect_package(archive: Path, stage: Path) -> dict:
                 bash = next(item for item in results["candidates"] if item["id"] == "core/bash")
                 metadata = validate_arch.cli(stage / "usr/bin/waffle-client", env, "metadata", "system", bash["id"])["package"]
                 validate_arch.require(metadata["id"] == bash["id"], "Staged native metadata differs from search.")
+                installed_inventory = validate_arch.cli(stage / "usr/bin/waffle-client", env, "installed", "system")["results"]
+                validate_arch.require(bool(installed_inventory["packages"]) and not installed_inventory["failures"], "Staged installed inventory failed.")
                 validate_arch.stop_daemon(process, 15)
                 validate_arch.require(not path.exists(), "Staged daemon did not remove its socket.")
             finally:
                 validate_arch.cleanup_daemon(process)
-    return {"files": len(members), "license_packages": len(inventory["packages"]), "packaged_binaries_native_read": "passed", "offline_user_unit_verify": "passed", "global_install": "not performed", "systemd_start": "not tested"}
+    return {"files": len(members), "license_packages": len(inventory["packages"]), "packaged_binaries_native_read": "passed", "packaged_installed_inventory": "passed", "offline_user_unit_verify": "passed", "global_install": "not performed", "systemd_start": "not tested"}
 
 
 def main() -> int:

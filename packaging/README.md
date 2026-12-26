@@ -26,7 +26,7 @@ does not establish reproducible binaries with rolling toolchains/repositories.
 
 The template is `packaging/arch/PKGBUILD.in`. The generated recipe uses Cargo.lock,
 collects licenses, runs release tests and stages into makepkg's empty package root.
-It produces `waffle-foundation-0.1.1-1-x86_64.pkg.tar.zst`. Cargo may download locked
+It produces `waffle-foundation-0.2.0-1-x86_64.pkg.tar.zst`. Cargo may download locked
 crates. No Arch dependencies are installed automatically; do not add `--syncdeps`,
 `--install` or run makepkg as root as a shortcut.
 
@@ -74,7 +74,7 @@ These commands change the VM and require authorization. They are documentation,
 not actions performed by the scripts. Use the exact reviewed archive:
 
 ```sh
-sudo pacman -U ./waffle-foundation-0.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./waffle-foundation-0.2.0-1-x86_64.pkg.tar.zst
 systemctl --user daemon-reload
 systemctl --user start waffled.service
 waffle-client health
@@ -93,6 +93,8 @@ install, service lifecycle, reinstall, upgrade and removal flow passed in the
 isolated QEMU guest recorded at
 `../docs/validation/system-vm-upgrade-2026-10-25.json`. This build guide remains
 non-mutating; repeat package transactions only in a disposable VM.
+The current 0.2.0/API 2 transition needs matching client/daemon binaries and an
+explicit service restart; the 0.1.1 VM result does not establish that new upgrade.
 
 ## Unit behavior and configuration
 

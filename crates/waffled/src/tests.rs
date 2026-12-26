@@ -17,6 +17,7 @@ impl CommandRunner for Fixture {
                     "Repository : core\nName : bash\nVersion : 5.3-1\nDescription : GNU shell\n"
                         .into(),
                 ),
+                ReadCommand::PacmanInstalled => Ok("bash 5.3-1\n".into()),
                 _ => Err(WaffleError::new(
                     ErrorCode::BackendUnavailable,
                     "Fixture source unavailable.",
@@ -46,6 +47,12 @@ async fn read_only_vertical_slice_over_framed_transport()
             source: PackageSource::System,
             id: "core/bash".into(),
         },
+        Operation::Installed {
+            query: waffle_system_api::packages::InstalledQuery {
+                source: Some(PackageSource::System),
+                ..Default::default()
+            },
+        },
     ] {
         let service = service()?;
         let (client, server) = tokio::io::duplex(65536);
@@ -73,6 +80,11 @@ async fn read_only_vertical_slice_over_framed_transport()
             }
             (Operation::Metadata { .. }, Data::Metadata { package }) => {
                 assert_eq!(package.name, "bash")
+            }
+            (Operation::Installed { .. }, Data::Installed { results }) => {
+                assert_eq!(results.packages[0].id, "bash");
+                assert_eq!(results.packages[0].origin, None);
+                assert_eq!(results.total, 1);
             }
             (
                 Operation::Health {},
@@ -115,9 +127,9 @@ async fn malformed_oversized_and_unavailable_requests_are_structured()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let service = service()?;
     for frame in [b"not-json".to_vec(), vec![b'x'; MAX_REQUEST_BYTES + 1],
-        br#"{"version":1,"id":1,"operation":{"type":"install"}}"#.to_vec(),
+        br#"{"version":2,"id":1,"operation":{"type":"install"}}"#.to_vec(),
         br#"{"version":99,"id":1,"operation":{"type":"health"}}"#.to_vec(),
-        br#"{"version":1,"id":1,"operation":{"type":"metadata","source":"flatpak","id":"org.test.App/x86_64/stable"}}"#.to_vec()] {
+        br#"{"version":2,"id":1,"operation":{"type":"metadata","source":"flatpak","id":"org.test.App/x86_64/stable"}}"#.to_vec()] {
         assert!(matches!(service.handle(&frame, Some(1000)).await.outcome, Outcome::Error { .. }));
     }
     let (mut client, server) = tokio::io::duplex(65536);

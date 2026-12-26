@@ -12,6 +12,12 @@ spec.loader.exec_module(validation)
 
 
 class RunnerSafetyTests(unittest.TestCase):
+    def test_invalid_scope_is_refused_before_tools(self):
+        with patch.object(validation.sys, "platform", "linux"), patch.object(validation.os, "geteuid", return_value=10001, create=True), patch.object(validation.os, "getuid", return_value=10001, create=True), patch.object(validation.os, "getegid", return_value=10001, create=True), patch.object(validation.os, "getgid", return_value=10001, create=True), patch.object(validation.subprocess, "run") as execute:
+            with self.assertRaisesRegex(validation.ValidationError, "scope"):
+                validation.preflight(None, "other")
+            execute.assert_not_called()
+
     def test_non_linux_preflight_has_no_process_or_evidence_side_effects(self):
         with patch.object(validation.sys, "platform", "win32"), patch.object(validation.subprocess, "run") as execute, patch.object(validation.Path, "mkdir") as create:
             with self.assertRaisesRegex(validation.ValidationError, "requires Linux"):

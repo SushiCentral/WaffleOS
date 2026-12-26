@@ -1,0 +1,603 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use tokio::sync::Notify;
+use waffle_system_api::packages::{InstallationScope, PackageSource};
+
+#[derive(Clone, Default)]
+struct MemoryJournal {
+    rows: Arc<Mutex<Vec<Record>>>,
+    fail_next: Arc<AtomicBool>,
+}
+impl Journal for MemoryJournal {
+    fn load(&mut self) -> Result<Vec<Record>> {
+        Ok(self.rows.lock().map_err(|_| Error::Storage)?.clone())
+    }
+    fn append(&mut self, record: &Record) -> Result<()> {
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            return Err(Error::Storage);
+        }
+        self.rows
+            .lock()
+            .map_err(|_| Error::Storage)?
+            .push(record.clone());
+        Ok(())
+    }
+}
+
+struct Mock {
+    current: Mutex<Plan>,
+    plans: AtomicUsize,
+    applies: AtomicUsize,
+    mode: AtomicU8,
+    pause_plan: AtomicBool,
+    pause_apply: AtomicBool,
+    planning: Notify,
+    applying: Notify,
+    release: Notify,
+}
+impl Mock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            current: Mutex::new(plan()),
+            plans: AtomicUsize::new(0),
+            applies: AtomicUsize::new(0),
+            mode: AtomicU8::new(0),
+            pause_plan: AtomicBool::new(false),
+            pause_apply: AtomicBool::new(false),
+            planning: Notify::new(),
+            applying: Notify::new(),
+            release: Notify::new(),
+        })
+    }
+}
+impl Backend for Mock {
+    fn plan<'a>(&'a self, _: &'a Intent) -> Task<'a, waffle_core::Result<Plan>> {
+        Box::pin(async move {
+            let call = self.plans.fetch_add(1, Ordering::SeqCst);
+            if self.mode.load(Ordering::SeqCst) == 5 {
+                return Err(WaffleError::new(
+                    ErrorCode::BackendUnavailable,
+                    "private planning diagnostic",
+                ));
+            }
+            if call > 0 && self.pause_plan.load(Ordering::SeqCst) {
+                self.planning.notify_one();
+                self.release.notified().await;
+            }
+            Ok(self
+                .current
+                .lock()
+                .map_err(|_| WaffleError::new(ErrorCode::BackendFailure, "fixture"))?
+                .clone())
+        })
+    }
+    fn apply<'a>(&'a self, _: &'a Plan) -> Task<'a, ApplyOutcome> {
+        Box::pin(async move {
+            self.applies.fetch_add(1, Ordering::SeqCst);
+            self.applying.notify_one();
+            if self.pause_apply.load(Ordering::SeqCst) {
+                self.release.notified().await;
+            }
+            let diagnostic = || {
+                WaffleError::new(
+                    ErrorCode::BackendFailure,
+                    "secret backend stderr /home/private",
+                )
+            };
+            match self.mode.load(Ordering::SeqCst) {
+                1 => ApplyOutcome::Refused(diagnostic()),
+                2 => ApplyOutcome::Uncertain(diagnostic()),
+                3 => {
+                    let mut changed = plan();
+                    changed.basis = "new-state-at-commit".into();
+                    ApplyOutcome::Changed(changed)
+                }
+                4 => panic!("simulated backend worker panic"),
+                _ => ApplyOutcome::Verified,
+            }
+        })
+    }
+}
+fn intent() -> Intent {
+    Intent {
+        source: PackageSource::Flatpak,
+        scope: InstallationScope::User,
+        id: "org.example.WaffleTest/x86_64/stable".into(),
+        remote: "fixture".into(),
+        action: Action::Install,
+    }
+}
+fn plan() -> Plan {
+    Plan {
+        intent: intent(),
+        basis: "installation-and-remote-state-1".into(),
+        changes: vec![
+            Change {
+                reference: "app/org.example.WaffleTest/x86_64/stable".into(),
+                remote: "fixture".into(),
+                action: Action::Install,
+                from_commit: None,
+                to_commit: Some("a".repeat(64)),
+                download_bytes: Some(10),
+                permissions_before: vec![],
+                permissions_after: vec!["shared=network".into()],
+            },
+            Change {
+                reference: "runtime/org.example.Runtime/x86_64/stable".into(),
+                remote: "fixture".into(),
+                action: Action::Install,
+                from_commit: None,
+                to_commit: Some("b".repeat(64)),
+                download_bytes: None,
+                permissions_before: vec![],
+                permissions_after: vec![],
+            },
+        ],
+    }
+}
+async fn settled(coordinator: &Coordinator, id: TransactionId) -> Result<Record> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let record = coordinator.status(id)?;
+            if !matches!(record.state, State::Validating | State::Executing) {
+                return Ok(record);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .map_err(|_| Error::Busy)?
+}
+async fn approved(coordinator: &Coordinator) -> Result<Record> {
+    let record = coordinator.prepare("request-1", intent()).await?;
+    coordinator.approve(record.id, record.revision)
+}
+
+#[tokio::test]
+async fn success_reconnect_and_duplicate_requests_apply_once() -> Result<()> {
+    let backend = Mock::new();
+    let coordinator = Coordinator::open(backend.clone(), Box::new(MemoryJournal::default()))?;
+    let record = coordinator.prepare("request-1", intent()).await?;
+    assert_eq!(record.plan.changes.len(), 2);
+    assert_eq!(
+        coordinator.execute(record.id, 1).err(),
+        Some(Error::InvalidState)
+    );
+    let again = coordinator.prepare("request-1", intent()).await?;
+    assert_eq!(again, record);
+    let mut other = intent();
+    other.action = Action::Remove;
+    assert_eq!(
+        coordinator.prepare("request-1", other).await.err(),
+        Some(Error::Conflict)
+    );
+    assert_eq!(
+        coordinator.approve(record.id, 2).err(),
+        Some(Error::Conflict)
+    );
+    coordinator.approve(record.id, 1)?;
+    let approved = coordinator.approve(record.id, 1)?;
+    assert_eq!(approved.state, State::Approved);
+    coordinator.execute(record.id, 1)?;
+    // This clone represents a newly connected client; no request owns the worker.
+    let reconnect = coordinator.clone();
+    drop(coordinator);
+    assert!(matches!(
+        reconnect.execute(record.id, 1)?.state,
+        State::Validating | State::Executing | State::Succeeded
+    ));
+    let final_status = settled(&reconnect, record.id).await?;
+    assert_eq!(final_status.state, State::Succeeded);
+    assert_eq!(final_status.event, 5);
+    assert_eq!(reconnect.execute(record.id, 1)?, final_status);
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.plans.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_changes_in_dependencies_scope_origin_or_commit_require_review() -> Result<()> {
+    for field in 0..6 {
+        let backend = Mock::new();
+        let coordinator = Coordinator::open(backend.clone(), Box::new(MemoryJournal::default()))?;
+        let record = approved(&coordinator).await?;
+        {
+            let mut changed = backend.current.lock().map_err(|_| Error::Storage)?;
+            match field {
+                0 => changed.changes[1].to_commit = Some("c".repeat(64)),
+                1 => changed.changes[1].remote = "different-remote".into(),
+                2 => changed.basis = "remote-configuration-changed".into(),
+                3 => {
+                    changed.changes.pop();
+                }
+                4 => changed.intent.scope = InstallationScope::System,
+                _ => changed.changes[0]
+                    .permissions_after
+                    .push("filesystems=home".into()),
+            }
+        }
+        coordinator.execute(record.id, 1)?;
+        let changed = settled(&coordinator, record.id).await?;
+        if field == 4 {
+            assert!(matches!(changed.state, State::Refused { .. }));
+        } else {
+            assert_eq!(changed.state, State::AwaitingReview);
+            assert_eq!(changed.revision, 2);
+            assert_eq!(
+                coordinator.approve(record.id, 1).err(),
+                Some(Error::Conflict)
+            );
+            assert_eq!(
+                coordinator.execute(record.id, 1).err(),
+                Some(Error::Conflict)
+            );
+        }
+        assert_eq!(backend.applies.load(Ordering::SeqCst), 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn atomic_commit_boundary_can_refuse_a_new_plan() -> Result<()> {
+    let backend = Mock::new();
+    backend.mode.store(3, Ordering::SeqCst);
+    let coordinator = Coordinator::open(backend.clone(), Box::new(MemoryJournal::default()))?;
+    let record = approved(&coordinator).await?;
+    coordinator.execute(record.id, 1)?;
+    let changed = settled(&coordinator, record.id).await?;
+    assert_eq!(changed.state, State::AwaitingReview);
+    assert_eq!(changed.revision, 2);
+    assert_eq!(changed.plan.basis, "new-state-at-commit");
+    assert_eq!(
+        coordinator.execute(record.id, 2).err(),
+        Some(Error::InvalidState)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn refusal_uncertainty_and_worker_panic_are_distinct() -> Result<()> {
+    for mode in [1, 2, 4] {
+        let backend = Mock::new();
+        backend.mode.store(mode, Ordering::SeqCst);
+        let coordinator = Coordinator::open(backend.clone(), Box::new(MemoryJournal::default()))?;
+        let record = approved(&coordinator).await?;
+        coordinator.execute(record.id, 1)?;
+        let outcome = settled(&coordinator, record.id).await?;
+        assert!(
+            !serde_json::to_string(&outcome)
+                .map_err(|_| Error::Storage)?
+                .contains("secret backend")
+        );
+        if mode == 1 {
+            assert!(matches!(outcome.state, State::Refused { .. }));
+        } else {
+            assert!(matches!(outcome.state, State::OutcomeUnknown { .. }));
+            assert_eq!(
+                coordinator.prepare("another", intent()).await.err(),
+                Some(Error::ReconciliationRequired)
+            );
+        }
+        assert_eq!(coordinator.execute(record.id, 1)?, outcome);
+        assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancellation_during_validation_prevents_apply() -> Result<()> {
+    let backend = Mock::new();
+    backend.pause_plan.store(true, Ordering::SeqCst);
+    let coordinator = Coordinator::open(backend.clone(), Box::new(MemoryJournal::default()))?;
+    let record = approved(&coordinator).await?;
+    coordinator.execute(record.id, 1)?;
+    backend.planning.notified().await;
+    assert_eq!(
+        coordinator.prepare("other", intent()).await.err(),
+        Some(Error::Busy)
+    );
+    assert_eq!(coordinator.cancel(record.id, 1)?.state, State::Cancelled);
+    backend.release.notify_one();
+    // Wait until the backend's worker has released the shared slot.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while coordinator.gate.available_permits() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| Error::Busy)?;
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        coordinator.execute(record.id, 1).err(),
+        Some(Error::InvalidState)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cannot_cancel_after_execution_boundary_or_run_in_parallel() -> Result<()> {
+    let backend = Mock::new();
+    backend.pause_apply.store(true, Ordering::SeqCst);
+    let coordinator = Coordinator::open(backend.clone(), Box::new(MemoryJournal::default()))?;
+    let first = approved(&coordinator).await?;
+    let second = coordinator.prepare("second", intent()).await?;
+    coordinator.approve(second.id, 1)?;
+    coordinator.execute(first.id, 1)?;
+    backend.applying.notified().await;
+    assert_eq!(coordinator.status(first.id)?.state, State::Executing);
+    assert_eq!(
+        coordinator.cancel(first.id, 1).err(),
+        Some(Error::InvalidState)
+    );
+    assert_eq!(coordinator.execute(second.id, 1).err(), Some(Error::Busy));
+    assert_eq!(
+        coordinator.prepare("third", intent()).await.err(),
+        Some(Error::Busy)
+    );
+    backend.release.notify_one();
+    assert_eq!(
+        settled(&coordinator, first.id).await?.state,
+        State::Succeeded
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn journal_failure_before_execution_fails_closed() -> Result<()> {
+    let backend = Mock::new();
+    let journal = MemoryJournal::default();
+    let coordinator = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+    let record = approved(&coordinator).await?;
+    journal.fail_next.store(true, Ordering::SeqCst);
+    assert_eq!(
+        coordinator.execute(record.id, 1).err(),
+        Some(Error::Storage)
+    );
+    assert_eq!(coordinator.status(record.id).err(), Some(Error::Storage));
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 0);
+    // Restarting with successful durable storage invalidates old consent.
+    drop(coordinator);
+    let restarted = Coordinator::open(backend, Box::new(journal))?;
+    assert_eq!(restarted.status(record.id)?.state, State::AwaitingReview);
+    assert_eq!(restarted.status(record.id)?.revision, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn journal_failure_at_commit_boundary_never_calls_backend() -> Result<()> {
+    let backend = Mock::new();
+    backend.pause_plan.store(true, Ordering::SeqCst);
+    let journal = MemoryJournal::default();
+    let coordinator = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+    let record = approved(&coordinator).await?;
+    coordinator.execute(record.id, 1)?;
+    backend.planning.notified().await;
+    journal.fail_next.store(true, Ordering::SeqCst);
+    backend.release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if coordinator.status(record.id).err() == Some(Error::Storage) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| Error::Busy)?;
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn loss_of_completion_record_recovers_as_uncertain() -> Result<()> {
+    let backend = Mock::new();
+    backend.pause_apply.store(true, Ordering::SeqCst);
+    let journal = MemoryJournal::default();
+    let coordinator = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+    let record = approved(&coordinator).await?;
+    coordinator.execute(record.id, 1)?;
+    backend.applying.notified().await;
+    journal.fail_next.store(true, Ordering::SeqCst);
+    backend.release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while coordinator.gate.available_permits() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| Error::Busy)?;
+    assert_eq!(coordinator.status(record.id).err(), Some(Error::Storage));
+    drop(coordinator);
+    let restarted = Coordinator::open(Mock::new(), Box::new(journal))?;
+    assert!(matches!(
+        restarted.status(record.id)?.state,
+        State::OutcomeUnknown { .. }
+    ));
+    assert_eq!(
+        restarted.prepare("new-id-same-app", intent()).await.err(),
+        Some(Error::ReconciliationRequired)
+    );
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_planning_and_unsupported_scope_never_execute() -> Result<()> {
+    let backend = Mock::new();
+    let journal = MemoryJournal::default();
+    let coordinator = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+    let mut invalid = intent();
+    invalid.scope = InstallationScope::System;
+    assert_eq!(
+        coordinator.prepare("scope", invalid).await.err(),
+        Some(Error::Unsupported)
+    );
+    assert_eq!(backend.plans.load(Ordering::SeqCst), 0);
+    backend.mode.store(5, Ordering::SeqCst);
+    assert_eq!(
+        coordinator.prepare("read-failure", intent()).await.err(),
+        Some(Error::Planning)
+    );
+    assert!(journal.rows.lock().map_err(|_| Error::Storage)?.is_empty());
+    backend.mode.store(0, Ordering::SeqCst);
+    let record = approved(&coordinator).await?;
+    backend.mode.store(5, Ordering::SeqCst);
+    coordinator.execute(record.id, 1)?;
+    assert!(matches!(
+        settled(&coordinator, record.id).await?.state,
+        State::Refused { .. }
+    ));
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn transaction_capacity_refuses_new_work_but_preserves_retry_and_status() -> Result<()> {
+    let backend = Mock::new();
+    let coordinator = Coordinator::open(backend.clone(), Box::new(MemoryJournal::default()))?;
+    for index in 0..256 {
+        coordinator
+            .prepare(&format!("request-{index}"), intent())
+            .await?;
+    }
+    assert_eq!(
+        coordinator.prepare("over-capacity", intent()).await.err(),
+        Some(Error::Capacity)
+    );
+    let first = coordinator.prepare("request-0", intent()).await?;
+    assert_eq!(first.id, TransactionId(1));
+    assert_eq!(coordinator.status(first.id)?, first);
+    assert_eq!(backend.plans.load(Ordering::SeqCst), 256);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_read_only_revalidation_is_bounded_and_never_executes() -> Result<()> {
+    let backend = Mock::new();
+    backend.pause_plan.store(true, Ordering::SeqCst);
+    let mut coordinator = Coordinator::open(backend.clone(), Box::new(MemoryJournal::default()))?;
+    Arc::get_mut(&mut coordinator)
+        .ok_or(Error::InvalidState)?
+        .planning_timeout = Duration::from_millis(5);
+    let record = approved(&coordinator).await?;
+    coordinator.execute(record.id, 1)?;
+    assert!(matches!(
+        settled(&coordinator, record.id).await?.state,
+        State::Refused { .. }
+    ));
+    assert_eq!(backend.applies.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_invalidates_consent_and_refuses_corrupt_histories() -> Result<()> {
+    let backend = Mock::new();
+    let journal = MemoryJournal::default();
+    let coordinator = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+    let record = approved(&coordinator).await?;
+    drop(coordinator);
+    let restarted = Coordinator::open(backend.clone(), Box::new(journal.clone()))?;
+    assert_eq!(restarted.status(record.id)?.revision, 2);
+    assert_eq!(restarted.execute(record.id, 1).err(), Some(Error::Conflict));
+    drop(restarted);
+    // A persisted success cannot be fabricated by skipping execution phases.
+    let mut forged = journal
+        .rows
+        .lock()
+        .map_err(|_| Error::Storage)?
+        .last()
+        .cloned()
+        .ok_or(Error::Storage)?;
+    forged.event += 1;
+    forged.state = State::Succeeded;
+    journal
+        .rows
+        .lock()
+        .map_err(|_| Error::Storage)?
+        .push(forged);
+    assert_eq!(
+        Coordinator::open(backend, Box::new(journal)).err(),
+        Some(Error::Storage)
+    );
+    Ok(())
+}
+
+#[test]
+fn review_values_reject_ambiguous_or_incomplete_changes() -> Result<()> {
+    let original = plan();
+    for case in 0..7 {
+        let mut invalid = original.clone();
+        match case {
+            0 => invalid.changes.push(invalid.changes[0].clone()),
+            1 => invalid.changes[0].to_commit = None,
+            2 => invalid.changes[0].to_commit = Some("latest".into()),
+            3 => invalid.changes.remove(0).reference.clear(),
+            4 => invalid.changes[1].remote = "--help".into(),
+            5 => invalid.basis = "untrusted\nstate".into(),
+            _ => invalid.changes[0].action = Action::Update,
+        }
+        assert!(invalid.normalize(&intent()).is_err());
+    }
+    let mut reordered = original.clone();
+    reordered.changes.reverse();
+    assert_eq!(
+        reordered.normalize(&intent())?,
+        original.normalize(&intent())?
+    );
+    let mut unsupported = intent();
+    unsupported.scope = InstallationScope::System;
+    assert_eq!(unsupported.validate(), Err(Error::Unsupported));
+    assert!(serde_json::from_str::<Intent>(r#"{"command":"rm"}"#).is_err());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn real_file_journal_survives_runtime_shutdown_and_blocks_unsafe_retry() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if nix::unistd::geteuid().as_raw() == 0 {
+        return Ok(());
+    }
+    let directory = tempfile::tempdir().map_err(|_| Error::Storage)?;
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| Error::Storage)?;
+    let backend = Mock::new();
+    backend.pause_apply.store(true, Ordering::SeqCst);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Error::Storage)?;
+    let id = runtime.block_on(async {
+        let journal = journal::FileJournal::open(directory.path())?;
+        let coordinator = Coordinator::open(backend.clone(), Box::new(journal))?;
+        let record = approved(&coordinator).await?;
+        coordinator.execute(record.id, 1)?;
+        backend.applying.notified().await;
+        assert_eq!(coordinator.status(record.id)?.state, State::Executing);
+        Ok(record.id)
+    })?;
+    // Dropping the entire runtime simulates process shutdown, not a client
+    // disconnect. The durable Executing entry cannot claim success or rollback.
+    drop(runtime);
+    let restarted = Coordinator::open(
+        Mock::new(),
+        Box::new(journal::FileJournal::open(directory.path())?),
+    )?;
+    assert!(matches!(
+        restarted.status(id)?.state,
+        State::OutcomeUnknown { .. }
+    ));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Error::Storage)?;
+    assert_eq!(
+        runtime.block_on(restarted.prepare("retry", intent())).err(),
+        Some(Error::ReconciliationRequired)
+    );
+    let rows = std::fs::read_to_string(directory.path().join("transactions.jsonl"))
+        .map_err(|_| Error::Storage)?;
+    assert!(rows.contains("outcome_unknown"));
+    Ok(())
+}

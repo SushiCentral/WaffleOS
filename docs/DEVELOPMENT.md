@@ -2,21 +2,17 @@
 
 ## Prerequisites and baseline
 
-The workspace was initially empty and not a Git repository. Host inspection found
-Windows 10.0.26200, PowerShell 7.6.5, Rust/Cargo 1.94.1 stable x86-64 MSVC, rustfmt
-and Clippy. There were no prior tests or user files to preserve. No license or
-repository remote was established. Docker CLI exists but its Linux engine is not
-running; no service was started to work around that.
-
-Follow-up on 21 October: the owner authorized Docker startup and then a clean
-reinstallation. Docker Desktop 4.96.0 now runs the Linux engine; native checks
-passed in isolated Arch userspace as UID/GID 10001. This does not establish a
-full Arch VM or systemd login-session result. See TESTING for evidence.
+The current development line is Foundation 0.2.0 / local API 2. Windows supports
+portable checks; an ordinary-user Arch environment supplies native backends.
+The 0.1.1 package/service lifecycle passed in a disposable direct-kernel QEMU
+guest. It did not test GRUB, Btrfs, the installer or a desktop. Historical setup
+notes and version-specific results remain in [TESTING.md](TESTING.md).
 
 Use stable Rust >=1.94 and the platform's Rust linker/build prerequisites. Rust
 dependencies are fetched normally by Cargo. Linux native development should use
 an ordinary user in an x86-64 Arch VM with an existing login session, pacman sync
-databases, and optionally an already-configured system Flatpak remote. This
+databases, and optional Flatpak. Tooling tests require Python 3.11+ (tomllib);
+Linux Rust subprocess tests also need `/usr/bin/python3`. This
 repository never installs these host prerequisites automatically.
 
 ## Checks
@@ -25,9 +21,10 @@ Run from the workspace root:
 
 ```text
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 cargo build --workspace --locked
+python -m unittest discover -s scripts/tests -v
 ```
 
 On Windows, adding Rust's user-level Linux standard-library target permits a
@@ -40,6 +37,14 @@ cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D w
 ```
 
 Cross-checking does not execute Linux tests or create a bootable image.
+The transaction library has no daemon command yet. Exercise its simulated-backend
+contract with `cargo test -p waffle-transactions --locked`; Linux also runs actual
+private-journal persistence/locking and runtime-shutdown tests. See
+[TRANSACTIONS.md](TRANSACTIONS.md) before implementing a native adapter.
+The [GitHub workflow](../.github/workflows/checks.yml) runs Windows/Linux checks
+with Rust 1.94.1 and stable, plus an ordinary-user Arch container job. Its token
+is read-only and checkout is pinned to an immutable commit without persisted
+credentials. Adding a workflow locally does not establish a hosted passing run.
 
 ## Configuration
 
@@ -47,7 +52,8 @@ No implicit user/system configuration is loaded. With no argument, safe defaults
 apply. An explicit `--config FILE` must exist, decode as UTF-8 TOML and validate;
 failure stops startup. The input file is capped at 16 KiB. Unknown keys fail.
 
-The checked-in [example](../examples/waffled.toml) leaves Flatpak disabled:
+The checked-in [example](../examples/waffled.toml) leaves Flatpak catalog access
+disabled. Local inventory remains available when the Flatpak tool is installed:
 
 | Setting | Default | Constraint |
 | --- | --- | --- |
@@ -55,10 +61,13 @@ The checked-in [example](../examples/waffled.toml) leaves Flatpak disabled:
 | backend_timeout_ms | 5000 | 100..30000 inclusive |
 | request_timeout_ms | 15000 | 1000..60000, strictly greater than twice backend timeout |
 | max_connections | 8 | 1..32 |
-| flatpak_remote | absent/disabled | existing system remote name, at most 64 ASCII bytes |
+| flatpak_remote | absent/catalog disabled | existing remote name in selected scope, at most 64 ASCII bytes |
+| flatpak_scope | system | system default installation, or daemon-owner user installation |
 
 To use a remote you have already configured, copy the example to your own file,
-uncomment `flatpak_remote`, and set its existing name. Waffle does not add remotes.
+uncomment `flatpak_remote`, set its existing name, and select `flatpak_scope`.
+Inventory does not require the remote to exist and includes all applications in
+the selected scope, even if they came from other remotes. Waffle does not add remotes.
 This is a user-owned development configuration; it is not privileged policy.
 
 ```sh
@@ -72,6 +81,10 @@ cargo run -p waffle-client -- health
 cargo run -p waffle-client -- system-info
 cargo run -p waffle-client -- search system bash
 cargo run -p waffle-client -- metadata system core/bash
+cargo run -p waffle-client -- installed system
+cargo run -p waffle-client -- installed system 100
+cargo run -p waffle-client -- installed flatpak
+cargo run -p waffle-client -- installed all
 cargo run -p waffle-client -- search flatpak calculator
 cargo run -p waffle-client -- metadata flatpak org.gnome.Calculator/x86_64/stable
 ```
@@ -81,6 +94,20 @@ Names/versions vary with the VM. Quote multiword search text as one argument.
 Mixed-source `search bash` includes explicit provider failures. The client prints
 JSON, exits nonzero for transport or top-level API failure, and leaves mixed-source
 partial failures in the result. `--version` works without starting the service.
+
+`installed [all|system|flatpak [OFFSET]]` returns pages of at most 100 items.
+Follow `results.next_offset` rather than assuming there is only one page.
+`total` covers successful providers only; combined results retain provider
+failures. Pages query live state anew, so external changes can shift offsets.
+Pacman installed IDs are plain names and their origins are null; use search to
+obtain a repository/name ID for catalog metadata. Flatpak IDs retain architecture
+and branch. Neither a remote name nor an origin label establishes trust.
+
+When upgrading from 0.1.x, update the daemon and client together and explicitly
+restart the user service. Old/new API versions fail closed. No automatic restart
+is added. The VM upgrade harness retains the old client when checking an old
+daemon across a protocol-changing upgrade; executing that new upgrade remains a
+separate validation milestone.
 
 ## Lifecycle and host changes
 

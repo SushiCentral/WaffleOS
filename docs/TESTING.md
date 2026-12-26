@@ -1,6 +1,105 @@
 # Testing and evidence
 
-## Foundation 0.1.1 — current validation, 25 October 2026
+## Transaction-contract follow-up — 27 October 2026
+
+The separate `waffle-transactions` library passed **14 portable tests on Windows**
+and **17 on native Arch**, including three Linux journal tests. The full workspace
+passed **44 Rust tests on Windows** and **50 on Arch**, with **22 Python tooling
+tests** on each. Formatting, Clippy with warnings denied and locked builds passed.
+Linux-target all-target Clippy also passed under Rust 1.94.1 on Windows, checking
+the minimum-version Linux journal code without claiming runtime execution.
+The Arch run used an ordinary UID in a network-isolated container and additionally
+passed real pacman integration, Flatpak installed-scope reads and client/daemon
+inventory/protocol/lifecycle smoke checks. See
+[native evidence](validation/transactions-native-2026-10-27.json).
+
+Coverage includes missing/stale consent, changed dependencies/origin/permissions,
+commit-boundary changes, duplicate requests, reconnects, concurrency, safe
+cancellation, backend panic/refusal/uncertainty, failed planning, capacity, journal
+failure before/after execution, legal replay and restart invalidation. Linux adds
+real private-file locks, mode/link refusal, torn/oversized-record rejection and
+runtime shutdown with an executing entry on disk, recovered as uncertain.
+
+These are simulated package backends. The file journal is real, but no package
+transaction is performed. Physical power loss, native transaction recovery,
+backend atomic plan enforcement, privileged authorization and production writable
+IPC remain untested. [TRANSACTIONS.md](TRANSACTIONS.md) defines the remaining gate.
+
+The 0.1.1-to-0.2.0 VM upgrade attempt failed during container Arch-root
+provisioning on required pacman/GPGME signature checks. No guest booted and the
+upgrade did not execute. Keyring initialization, preloaded repository signatures
+and a separate download phase did not resolve it. Standalone cached-kernel
+verification passed but is not a bootstrap/VM pass. See
+[failed evidence](validation/system-vm-api2-provision-failed-2026-10-27.json) and
+[follow-up report](SESSION_REPORT-2026-10-27-transactions.md).
+
+## Foundation 0.2.0 / API 2 — 27 October 2026
+
+| Actually executed check | Result |
+| --- | --- |
+| Windows Rust/Cargo 1.94.1 formatting, all-target Clippy and locked build | Passed |
+| Windows locked workspace Rust suite | 30 passed |
+| Python tooling/fixture boundary suite | 22 passed on Windows and native Arch |
+| Native Arch formatting, Clippy, locked build and Rust suite | Passed; 33 Rust tests, 3 opt-in tests excluded from normal suite |
+| Explicit pacman search/metadata and installed-inventory pages | Passed |
+| Explicit Flatpak local installed inventory, system and user scopes | Passed against empty installations; non-empty parser behavior covered by fixtures |
+| Real client/daemon inventory, scope, permissions, malformed/version rejection and shutdown | Passed |
+| Signed synthetic user-scope HTTP catalog with server stopped before cached reads | Passed through native adapter and real client/daemon |
+| Checked-in Docker/CI-equivalent build and runtime commands | Passed locally; runtime used network=none, no host/socket mounts or published ports |
+| 0.2.0 makepkg release suite, archive/notices/linkage and extracted binaries | Passed; 33 Rust tests, 22 Python tests, packaged inventory/read path |
+| Workflow YAML parse and local Markdown links | Passed |
+| Actual GitHub-hosted workflow execution | Not run; workflow is local pending an authorized push |
+| Installed 0.1.x-to-0.2.0 upgrade, systemd manager enforcement on 0.2.0 | Not run; older 0.1.1 evidence below is version-specific |
+
+See [native evidence](validation/arch-native-0.2.0-2026-10-27.json) and
+[signed cache evidence](validation/flatpak-cache-0.2.0-2026-10-27.json). The final
+native report enumerated 285 system packages, with 100 on the first page and
+verified non-overlapping subsequent pages. Flatpak installed sets were empty;
+the signed catalog application was not installed and no runtime was downloaded.
+The [0.2.0 package evidence](validation/arch-package-0.2.0-2026-10-27.json)
+records the exact archive checksum and inspected staged binaries. No package
+was installed or service enabled by this packaging run. Its copied archive hash
+was rechecked; local artifacts are under the ignored
+`.local/arch-package/validated-0.2.0-2026-10-27/` directory.
+
+The current Windows checks were:
+
+```text
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --locked
+python -m unittest discover -s scripts/tests -v
+```
+
+The exact native CI commands in `.github/workflows/checks.yml` were exercised
+locally using the checked-in Dockerfile and Dockerfile.flatpak. Image builds
+installed dependencies/fetched locked crates inside disposable images. Execution
+used ordinary UID/GID 10001 with no external network. Normal native validation
+opted into pacman and Flatpak inventory tests; the separate signed fixture opted
+into cached catalog/metadata after warming and stopping its loopback server.
+`remote-add` can itself populate a cache: the initial cached observation is not
+proof of an empty-cache state. Preserving XDG_CACHE_HOME makes the Rust backends
+use the fixture's actual private cache rather than an accidental default cache.
+
+The earlier file-remote failure remains historical evidence. A first attempt at
+the new isolated-HOME fixture was stopped because Cargo's default cache location
+changed with HOME; the harness now preserves CARGO_HOME and requires offline
+Cargo. Subsequent standalone and CI-equivalent runs passed. No public remote was
+added, no signature bypass was used, and private test keys remain ignored.
+
+This establishes the synthetic user-cache path, not Flathub/public catalog
+compatibility, system-scope positive cache behavior, app/runtime installation,
+recovery or an OS image. API 2 requires matching binaries and explicit service
+restart; the updated VM upgrade harness retains the previous matching client
+when checking that a protocol-changing package upgrade does not restart a daemon.
+That new installed upgrade still needs its own execution.
+
+The [implementation plan](IMPLEMENTATION_PLAN.md) and
+[inventory/scope decision](decisions/ADR-0007-installed-inventory-and-scope.md)
+explain the feature boundaries and remaining stages.
+
+## Foundation 0.1.1 — validation, 25 October 2026
 
 | Actually executed check | Result |
 | --- | --- |
@@ -218,8 +317,8 @@ non-executable programs, stdout overflow and non-UTF-8 output. These use ordinar
 read-only coreutils and `/dev/null`/`/dev/zero` without changing the host.
 
 They are excluded by cfg on Windows. The normal locked suite and package
-lifecycle checks above execute them on Linux. No claim is made about crash
-recovery, bootloader behavior or transaction interruption.
+lifecycle checks above execute them on Linux. No claim is made about native
+package crash recovery, bootloader behavior or package transaction interruption.
 
 ## Native Arch tests: opt-in
 

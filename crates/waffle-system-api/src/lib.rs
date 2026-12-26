@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Version-one read-only protocol shared by daemon and clients.
+//! Version-two read-only protocol shared by daemon and clients.
 pub mod framing;
 pub mod packages;
 
-use packages::{PackageCandidate, PackageQuery, PackageSource, SearchResults, validate_id};
+use packages::{
+    InstalledQuery, InstalledResults, PackageCandidate, PackageQuery, PackageSource, SearchResults,
+    validate_id,
+};
 use serde::{Deserialize, Serialize};
 use waffle_core::{ErrorCode, Result, WaffleError};
 
 /// Protocol version. Unknown versions fail before dispatch.
-pub const API_VERSION: u16 = 1;
+pub const API_VERSION: u16 = 2;
 /// Maximum request frame size including newline.
 pub const MAX_REQUEST_BYTES: usize = 16384;
 /// Maximum response frame size including newline.
@@ -46,6 +49,11 @@ pub enum Operation {
         /// Repository/name or Flatpak application/architecture/branch.
         id: String,
     },
+    /// Enumerate a bounded page from local installed-package databases.
+    Installed {
+        /// Source selection and validated paging limits.
+        query: InstalledQuery,
+    },
 }
 
 impl Request {
@@ -60,6 +68,7 @@ impl Request {
         match &self.operation {
             Operation::Search { query } => query.validate(),
             Operation::Metadata { source, id } => validate_id(*source, id),
+            Operation::Installed { query } => query.validate(),
             _ => Ok(()),
         }
     }
@@ -189,6 +198,11 @@ pub enum Data {
         /// The exact selected candidate.
         package: PackageCandidate,
     },
+    /// Live installed-package inventory, with explicit paging and provider failures.
+    Installed {
+        /// Selected page and enumeration diagnostics.
+        results: InstalledResults,
+    },
 }
 
 #[cfg(test)]
@@ -196,25 +210,29 @@ mod tests {
     use super::*;
     #[test]
     fn protocol_validation() -> Result<()> {
-        let request = decode_request(br#"{"version":1,"id":7,"operation":{"type":"health"}}"#)?;
+        let request = decode_request(br#"{"version":2,"id":7,"operation":{"type":"health"}}"#)?;
         assert_eq!(request.id, 7);
         for (input, code) in [
             ("{}", ErrorCode::MalformedRequest),
             ("not json", ErrorCode::MalformedRequest),
             (
-                r#"{"version":2,"id":1,"operation":{"type":"future"}}"#,
+                r#"{"version":1,"id":1,"operation":{"type":"health"}}"#,
                 ErrorCode::UnsupportedVersion,
             ),
             (
-                r#"{"version":1,"id":1,"operation":{"type":"install","id":"bash"}}"#,
+                r#"{"version":3,"id":1,"operation":{"type":"future"}}"#,
+                ErrorCode::UnsupportedVersion,
+            ),
+            (
+                r#"{"version":2,"id":1,"operation":{"type":"install","id":"bash"}}"#,
                 ErrorCode::UnsupportedOperation,
             ),
             (
-                r#"{"version":1,"id":1,"operation":{"type":"health","username":"root"}}"#,
+                r#"{"version":2,"id":1,"operation":{"type":"health","username":"root"}}"#,
                 ErrorCode::UnsupportedOperation,
             ),
             (
-                r#"{"version":1,"id":1,"operation":{"type":"health"},"pid":1}"#,
+                r#"{"version":2,"id":1,"operation":{"type":"health"},"pid":1}"#,
                 ErrorCode::MalformedRequest,
             ),
         ] {
@@ -234,6 +252,9 @@ mod tests {
         let serialized = serde_json::to_vec(&response).map_err(|_| malformed())?;
         let decoded: Response = serde_json::from_slice(&serialized).map_err(|_| malformed())?;
         assert_eq!(decoded.id, Some(7));
+        let installed =
+            decode_request(br#"{"version":2,"id":8,"operation":{"type":"installed","query":{}}}"#)?;
+        assert!(matches!(installed.operation, Operation::Installed { .. }));
         Ok(())
     }
 }

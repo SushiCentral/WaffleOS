@@ -4,5 +4,8 @@ backend_timeout_ms = 5000
 request_timeout_ms = 15000
 max_connections = 8
 
-# Select only a system remote you have already configured. This never adds one.
+# Select the installation namespace and an existing remote in that namespace.
+# No remote is added. System preserves the behavior of older configurations.
+flatpak_scope = "system"
+# Use flatpak_scope = "user" for the daemon owner's per-user installation.
 # flatpak_remote = "flathub"

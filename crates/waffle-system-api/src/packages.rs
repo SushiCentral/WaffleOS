@@ -9,8 +9,19 @@ use waffle_core::{ErrorCode, Result, WaffleError};
 pub enum PackageSource {
     /// Packages in the machine's already-configured pacman repositories.
     System,
-    /// Applications from one explicitly configured existing system Flatpak remote.
+    /// Local applications in a selected scope, with an optional existing catalog remote.
     Flatpak,
+}
+
+/// Installation namespace; selecting it never grants additional authority.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallationScope {
+    /// The default machine-wide installation (and all pacman packages).
+    #[default]
+    System,
+    /// The daemon owner's per-user Flatpak installation.
+    User,
 }
 
 /// Literal, bounded search; the public API does not accept backend options or regexes.
@@ -52,6 +63,8 @@ pub struct PackageCandidate {
     pub summary: Option<String>,
     /// Backend source.
     pub source: PackageSource,
+    /// Installation namespace selected by service configuration.
+    pub scope: InstallationScope,
     /// Repository version if provided; may be absent for Flatpak.
     pub version: Option<String>,
     /// None means installation state was not queried.
@@ -80,6 +93,77 @@ pub struct SearchResults {
     pub failures: Vec<ProviderFailure>,
     /// More results existed than the response cap.
     pub truncated: bool,
+}
+
+/// A bounded page of installed items. Each request queries live state anew.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InstalledQuery {
+    /// None enumerates both sources with explicit partial-provider failures.
+    pub source: Option<PackageSource>,
+    /// Zero-based offset in deterministic source/scope/identifier order.
+    pub offset: u32,
+    /// Page size, from 1 to 100; default 100.
+    pub limit: u16,
+}
+
+impl Default for InstalledQuery {
+    fn default() -> Self {
+        Self {
+            source: None,
+            offset: 0,
+            limit: 100,
+        }
+    }
+}
+
+impl InstalledQuery {
+    /// Reject invalid page sizes before any backend work.
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=100).contains(&self.limit) {
+            return Err(WaffleError::new(
+                ErrorCode::InvalidInput,
+                "Installed page size must be between 1 and 100.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Installed identity from the local database, independent of a remote catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledPackage {
+    /// Pacman package name, or Flatpak application/architecture/branch.
+    /// Pacman's local database cannot establish a current repository/name ID.
+    pub id: String,
+    /// Display name, treated as plain text.
+    pub name: String,
+    /// Installed version, if supplied by the backend.
+    pub version: Option<String>,
+    /// Provider responsible for the local database.
+    pub source: PackageSource,
+    /// System or daemon-owner user installation.
+    pub scope: InstallationScope,
+    /// Recorded Flatpak remote, if known; unknown for installed pacman packages.
+    /// A recorded remote name is not a publisher trust endorsement.
+    pub origin: Option<String>,
+}
+
+/// One page of installed packages and failures from requested providers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledResults {
+    /// At most the requested number of items.
+    pub packages: Vec<InstalledPackage>,
+    /// Providers that could not be enumerated; an empty list is not implied.
+    pub failures: Vec<ProviderFailure>,
+    /// Offset applied to this live enumeration.
+    pub offset: u32,
+    /// Offset for another page, or none at the end of successful-provider results.
+    pub next_offset: Option<u32>,
+    /// Number of unique items returned by successful providers before paging.
+    pub total: u32,
 }
 
 /// Reject paths, options, shell syntax and ambiguous identities before invoking a backend.
@@ -154,5 +238,31 @@ mod tests {
             .validate()
             .is_ok()
         );
+    }
+    #[test]
+    fn installed_query_defaults_and_wire_bounds() -> std::result::Result<(), serde_json::Error> {
+        let query: InstalledQuery = serde_json::from_str("{}")?;
+        assert_eq!(query.limit, 100);
+        assert_eq!(query.offset, 0);
+        assert!(query.validate().is_ok());
+        for input in [
+            r#"{"offset":-1}"#,
+            r#"{"offset":4294967296}"#,
+            r#"{"limit":65536}"#,
+            r#"{"scope":"root"}"#,
+        ] {
+            assert!(serde_json::from_str::<InstalledQuery>(input).is_err());
+        }
+        for limit in [0, 101] {
+            assert!(
+                InstalledQuery {
+                    limit,
+                    ..Default::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        Ok(())
     }
 }

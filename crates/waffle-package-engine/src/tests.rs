@@ -252,6 +252,14 @@ async fn concurrent_queries_are_bounded_and_cancellation_releases_slot() -> Resu
         engine.search(&query(None)).await.err().map(|e| e.code),
         Some(ErrorCode::Busy)
     );
+    assert_eq!(
+        engine
+            .installed(&InstalledQuery::default())
+            .await
+            .err()
+            .map(|error| error.code),
+        Some(ErrorCode::Busy)
+    );
     running.abort();
     assert!(running.await.is_err());
     provider.release.notify_one();

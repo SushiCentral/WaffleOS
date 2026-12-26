@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "checks": [
+    {
+      "name": "cached Flatpak adapter and metadata",
+      "exit_code": 0,
+      "seconds": 0.115
+    },
+    {
+      "name": "current client and daemon build",
+      "exit_code": 0,
+      "seconds": 0.115
+    }
+  ],
+  "observations": {
+    "cold_cached_exit_code": 0,
+    "cold_http_requests": 0,
+    "warm_catalog_sha256": "db84c43599ba3899c0c852264b8ae664ae306e05e26ea6fe95ad0394101738fd",
+    "gpg_verification": "enabled",
+    "scope": "user",
+    "server_stopped_cached_read": "passed",
+    "installed_inventory": {
+      "status": "passed",
+      "count": 285,
+      "first_page": 100
+    },
+    "flatpak_installed_inventory": {
+      "scope": "user",
+      "count": 0
+    },
+    "native_client_daemon": "passed",
+    "system_package": "core/bash",
+    "socket_mode": "0600",
+    "directory_mode": "0700",
+    "flatpak_package": "org.example.WaffleTest/x86_64/stable",
+    "malformed_protocol": "passed",
+    "duplicate_start": "passed",
+    "sigterm_sigint_cleanup": "passed",
+    "path_collision_preserved": "passed",
+    "unsafe_runtime_refused": "passed",
+    "cached_client_daemon": "passed"
+  },
+  "limitations": [
+    "Synthetic signed loopback HTTP catalog, not Flathub/public upstream compatibility.",
+    "No application/runtime install, system Flatpak catalog, systemd session, boot or recovery validation.",
+    "Successful offline use of this populated cache is not a general --cached offline guarantee.",
+    "The initial cached read occurs after remote-add, which may already populate the cache."
+  ],
+  "versions": {
+    "flatpak": "Flatpak 1.18.4",
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27) (Arch Linux rust 1:1.99.1-1)"
+  },
+  "finished_utc": "2026-10-27T11:32:51.368052+00:00"
+}

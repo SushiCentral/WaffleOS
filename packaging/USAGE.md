@@ -14,6 +14,9 @@ waffle-client health
 waffle-client system-info
 waffle-client search system bash
 waffle-client metadata system core/bash
+waffle-client installed system
+waffle-client installed system 100
+waffle-client installed flatpak
 ```
 
 Run user commands without sudo. Do not run waffled as root. Package installation
@@ -22,7 +25,8 @@ optional login enablement is `systemctl --user enable waffled.service`.
 Service startup through an actual user manager is not established by static unit
 verification or a direct daemon run. No lingering is required.
 
-The default disables Flatpak and only reads existing pacman databases. An origin
+The default disables Flatpak catalogs; local Flatpak inventory remains available
+when the tool is installed. Existing pacman databases are never refreshed. An origin
 label is not a publisher-trust endorsement. Search can report explicit partial
 provider failures. Flatpak cached mode may access its selected remote.
 
@@ -30,7 +34,9 @@ provider failures. Flatpak cached mode may access its selected remote.
 
 Copy `waffled.toml.example` from this documentation directory to your own
 `~/.config/waffle/waffled.toml` after creating that directory. To enable Flatpak,
-name only an existing default system remote. Waffle never adds one automatically.
+name only an existing remote and select `flatpak_scope = "system"` or `"user"`.
+System is the default and user means the daemon owner's installation. Waffle
+never adds a remote automatically. Inventory does not depend on remote setup.
 
 Run `systemctl --user edit waffled.service` and enter:
 
@@ -43,6 +49,9 @@ ExecStart=/usr/bin/waffled --config %h/.config/waffle/waffled.toml
 Then run `systemctl --user daemon-reload` and `systemctl --user restart waffled.service`.
 Invalid or missing explicitly selected config stops startup; it never silently
 falls back. User config cannot enable privileged operations.
+The 0.2.0 binaries use API 2; update both binaries and explicitly restart an old
+0.1.x daemon. Cross-version communication is rejected. Inventory pages include
+`next_offset`; pacman's installed origin is null rather than a guessed repository.
 
 ## Stop and remove
 

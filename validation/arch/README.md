@@ -1,14 +1,15 @@
 # Native Arch validation
 
-Status: native execution passed on 21 October 2026 as ordinary UID/GID 10001 in
-Arch userspace under Docker Desktop 4.96.0 / WSL2. The suite passed 23 Rust tests,
-five Python safety tests, real pacman integration and the real CLI/daemon smoke
-checks. See [evidence](../../docs/validation/arch-2026-10-21.json). This is a test
-environment, not an OS image or production packaging. Live Flatpak is untested.
+Current source uses Foundation 0.2.0 / API 2. Native reads, inventory, scope,
+permissions and lifecycle passed in ordinary-user Arch containers. A separate
+signed synthetic user-scope HTTP fixture passed cached reads with its server
+stopped. The 0.1.1 package lifecycle also passed in QEMU; none of these tests
+establish an OS image, desktop, GRUB/Btrfs recovery or public Flatpak compatibility.
+See [current evidence and dated history](../../docs/TESTING.md).
 
 ## Existing Arch VM
 
-Use an ordinary user with stable Rust >=1.94, Cargo, rustfmt, Clippy, Python 3.10+
+Use an ordinary user with stable Rust >=1.94, Cargo, rustfmt, Clippy, Python 3.11+
 and existing pacman sync databases. The runner installs nothing, starts no host
 services, never requests elevation and does not refresh databases:
 
@@ -16,11 +17,12 @@ services, never requests elevation and does not refresh databases:
 python scripts/validate_arch.py
 ```
 
-Optional Flatpak validation requires an already-configured default system remote
+Optional Flatpak catalog validation requires an already-configured selected-scope remote
 with useful cached catalog data. It never adds a remote:
 
 ```sh
 python scripts/validate_arch.py --flatpak-remote your-existing-remote
+python scripts/validate_arch.py --flatpak-scope user --flatpak-remote your-existing-user-remote
 ```
 
 Flatpak's cached mode can still access the selected remote. Reports are written
@@ -29,6 +31,34 @@ They contain versions, check outcomes and selected test package IDs rather than
 raw command output, hostnames, usernames or the environment. Output from Cargo
 is visible while checks run. A failed run records a failure report after preflight;
 an unsupported host fails before creating reports or launching any process.
+When Flatpak is installed, local installed-inventory checks run for both scopes
+without adding a remote or installing an application.
+
+## Signed cache fixture (disposable container only)
+
+`scripts/validate_flatpak_fixture.py` refuses non-Linux, root, missing explicit
+container consent and a mounted Docker socket. It uses a private temporary
+per-user installation, custom HOME/XDG directories and an ephemeral signing key.
+A loopback-only server exposes just the signed synthetic repository. The fixture
+warms the catalog, stops the server, then checks cached CLI, real adapter and
+client/daemon reads. It installs no app/runtime and never configures host remotes.
+Only its sanitized `validation.json` is evidence; never copy its private key/cache
+directories into version control or a release. A passing fixture establishes
+this populated user-scope cache behavior, not universal offline/public support.
+
+After authorization for disposable image dependencies, build the standard image
+below, then the optional fixture image:
+
+```text
+docker build --file validation/arch/Dockerfile --tag waffle-arch-validation:local .
+docker build --file validation/arch/Dockerfile.flatpak --tag waffle-arch-flatpak-validation:local .
+docker run --name waffle-flatpak-validation --network=none --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=256 --memory=4g --cpus=2 --env CARGO_NET_OFFLINE=true --env WAFFLE_DISPOSABLE_FLATPAK_TESTS=1 waffle-arch-flatpak-validation:local
+```
+
+The optional build installs prerequisites and fetches locked crates only inside
+the image, before execution without external networking. Its default command
+runs the native suite then the signed fixture. Use a new container name for
+each run. GitHub checks use this same Docker workflow, without host/socket mounts.
 
 ## Isolated Docker environment
 
@@ -63,7 +93,8 @@ includes Cargo, rustfmt and Clippy.
 ## Checks
 
 1. Formatting, all-target Clippy, locked build and the workspace suite.
-2. Opt-in real pacman search/metadata, plus optional Flatpak integration.
+2. Real pacman search/metadata/installed pages, local Flatpak inventory when the
+   tool exists, plus optional scoped catalog integration.
 3. Actual diagnostic CLI -> kernel-authenticated daemon -> native backend.
 4. Socket/directory ownership and permissions, malformed/version/unsupported
    operation rejection, duplicate daemon refusal and continued original service.

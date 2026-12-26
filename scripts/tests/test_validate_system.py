@@ -28,7 +28,7 @@ class SystemRunnerSafetyTests(unittest.TestCase):
     def test_host_provisioning_refused_before_any_command(self):
         with patch.object(validation.sys, "platform", "win32"), patch.object(validation.subprocess, "run") as execute:
             with self.assertRaises(validation.native.ValidationError):
-                validation.require_container()
+                validation.outer(Path("untrusted.pkg.tar.zst"))
             execute.assert_not_called()
 
     def test_missing_explicit_marker_refused(self):

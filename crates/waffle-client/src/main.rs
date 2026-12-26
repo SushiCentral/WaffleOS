@@ -3,7 +3,7 @@
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::{
     API_VERSION, Operation, Outcome, Request,
-    packages::{PackageQuery, PackageSource},
+    packages::{InstalledQuery, PackageQuery, PackageSource},
 };
 
 fn parse(args: &[String]) -> Result<Operation> {
@@ -17,6 +17,30 @@ fn parse(args: &[String]) -> Result<Operation> {
     match args {
         [command] if command == "health" => Ok(Operation::Health {}),
         [command] if command == "system-info" => Ok(Operation::SystemInfo {}),
+        [command] if command == "installed" => Ok(Operation::Installed {
+            query: InstalledQuery::default(),
+        }),
+        [command, selected] if command == "installed" => Ok(Operation::Installed {
+            query: InstalledQuery {
+                source: if selected == "all" {
+                    None
+                } else {
+                    Some(source(selected)?)
+                },
+                ..InstalledQuery::default()
+            },
+        }),
+        [command, selected, offset] if command == "installed" => Ok(Operation::Installed {
+            query: InstalledQuery {
+                source: if selected == "all" {
+                    None
+                } else {
+                    Some(source(selected)?)
+                },
+                offset: offset.parse().map_err(|_| usage())?,
+                ..InstalledQuery::default()
+            },
+        }),
         [command, query] if command == "search" => Ok(Operation::Search {
             query: PackageQuery {
                 query: query.clone(),
@@ -39,7 +63,7 @@ fn parse(args: &[String]) -> Result<Operation> {
 fn usage() -> WaffleError {
     WaffleError::new(
         ErrorCode::InvalidInput,
-        "Usage: waffle-client health | system-info | search [system|flatpak] TEXT | metadata system|flatpak ID",
+        "Usage: waffle-client health | system-info | search [system|flatpak] TEXT | metadata system|flatpak ID | installed [all|system|flatpak [OFFSET]]",
     )
 }
 
@@ -85,5 +109,25 @@ mod tests {
         assert!(parse(&["install".into(), "bash".into()]).is_err());
         assert!(parse(&["search".into(), "aur".into(), "bash".into()]).is_err());
         assert!(parse(&["health".into()]).is_ok());
+    }
+    #[test]
+    fn installed_cli_paging_and_source_validation() -> Result<()> {
+        let Operation::Installed { query } =
+            parse(&["installed".into(), "all".into(), "100".into()])?
+        else {
+            return Err(usage());
+        };
+        assert_eq!(query.offset, 100);
+        assert_eq!(query.limit, 100);
+        assert_eq!(query.source, None);
+        for args in [
+            vec!["installed", "aur"],
+            vec!["installed", "system", "-1"],
+            vec!["installed", "flatpak", "4294967296"],
+            vec!["installed", "system", "--refresh"],
+        ] {
+            assert!(parse(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
+        }
+        Ok(())
     }
 }

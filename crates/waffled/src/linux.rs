@@ -65,7 +65,16 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     let mut providers: Vec<Arc<dyn Provider>> =
         vec![Arc::new(NativeProvider::pacman(runner.clone()))];
     if let Some(remote) = &config.flatpak_remote {
-        providers.push(Arc::new(NativeProvider::flatpak(remote.clone(), runner)?));
+        providers.push(Arc::new(NativeProvider::flatpak_scoped(
+            remote.clone(),
+            config.flatpak_scope,
+            runner,
+        )?));
+    } else {
+        providers.push(Arc::new(NativeProvider::flatpak_inventory(
+            config.flatpak_scope,
+            runner,
+        )));
     }
     let service = Arc::new(Service::new(
         Arc::new(PackageEngine::new(providers)?),

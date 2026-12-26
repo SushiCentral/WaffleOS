@@ -63,6 +63,19 @@ def user_cli(*args: str) -> dict:
     return response["outcome"]["data"]
 
 
+def wire_health(version: int) -> dict:
+    """Probe protocol refusal independently of the matching client's decoder."""
+    probe = """import json, socket, sys
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(20)
+    connection.connect('/run/user/10001/waffle/waffled.sock')
+    connection.sendall((json.dumps({'version': int(sys.argv[1]), 'id': 71, 'operation': {'type': 'health'}}) + '\\n').encode())
+    with connection.makefile('rb') as response:
+        print(response.readline(1048576).decode(), end='')
+"""
+    return json.loads(user_command("python", "-c", probe, str(version)).stdout)
+
+
 def unit(*args: str, ok: bool = True) -> subprocess.CompletedProcess:
     # TCG makes a full test lifecycle fit inside systemd's real 60-second
     # start-limit window. Clear only the disposable user's test counter before
@@ -179,16 +192,37 @@ def guest() -> int:
             expected_upgrade = upgrade.with_suffix(".sha256").read_text().strip()
             native.require(hashlib.sha256(upgrade.read_bytes()).hexdigest() == expected_upgrade, "Upgrade package checksum mismatch.")
             before = user_cli("health")["version"]
+            # Preserve the old matching client: an API-version upgrade can replace
+            # the on-disk client while the old daemon deliberately keeps running.
+            previous_client = Path("/opt/waffle-tests/client-before-upgrade")
+            native.require(not previous_client.exists(), "Previous-client fixture already exists.")
+            shutil.copy2("/usr/bin/waffle-client", previous_client)
             command(["pacman", "-U", "--noconfirm", str(upgrade)])
             command(["pacman", "-Qkk", "waffle-foundation"])
             # The existing process remains alive until the user's explicit
             # restart; the package has no implicit service-restart hook.
-            native.require(user_cli("health")["version"] == before, "Upgrade unexpectedly restarted the user's service.")
+            previous_health = json.loads(user_command(str(previous_client), "health").stdout)
+            native.require(previous_health["outcome"]["data"]["version"] == before, "Upgrade unexpectedly restarted the user's service.")
+            old_api = previous_health["version"]
+            new_client = user_command("/usr/bin/waffle-client", "health", ok=False)
+            mismatch_rejected = False
+            if old_api == 1 and before.startswith("0.1."):
+                refusal = wire_health(2)
+                native.require(new_client.returncode != 0 and refusal["outcome"]["error"]["code"] == "unsupported_version", "API 1 daemon accepted API 2 before restart.")
+                mismatch_rejected = True
             unit("restart", "waffled.service")
             wait_service()
+            current_health = wire_health(2 if mismatch_rejected else old_api)
             after = user_cli("health")["version"]
             native.require(after != before, "Restart did not load the upgraded binary version.")
-            observations["package_upgrade"] = {"from": before, "to": after, "sha256": expected_upgrade, "automatic_restart": False}
+            if mismatch_rejected:
+                native.require(current_health["version"] == 2 and current_health["outcome"]["status"] == "ok", "API 2 service did not answer after restart.")
+                native.require(wire_health(1)["outcome"]["error"]["code"] == "unsupported_version", "API 2 daemon accepted API 1 after restart.")
+                native.require(user_command(str(previous_client), "health", ok=False).returncode != 0, "Old client accepted the upgraded API.")
+                inventory = user_cli("installed", "system")["results"]
+                native.require(inventory["total"] > 0 and bool(inventory["packages"]) and len(inventory["packages"]) <= 100, "Upgraded inventory did not return a bounded populated page.")
+                observations["upgraded_installed_inventory"] = {"total": inventory["total"], "page_size": len(inventory["packages"])}
+            observations["package_upgrade"] = {"from": before, "to": after, "sha256": expected_upgrade, "automatic_restart": False, "api_before": old_api, "api_after": current_health["version"], "cross_version_refusal_tested": mismatch_rejected}
         else:
             observations["package_upgrade"] = "not tested (no second version supplied)"
         unit("stop", "waffled.service")
@@ -247,6 +281,12 @@ def outer(archive: Path, upgrade: Path | None = None) -> int:
         # Container preservation rules must not omit the new guest's config.
         provision_config = workspace / "pacman-provision.conf"
         provision_config.write_text("\n".join(line for line in Path("/etc/pacman.conf").read_text().splitlines() if not (line.lstrip().startswith("NoExtract") and ("etc/pacman.conf" in line or "etc/pacman.d/mirrorlist" in line))) + "\n")
+        # Container images may retain public trust data while stripping the
+        # disposable local master secret. Initialize only this container's
+        # keyring and import the image's packaged Arch trust roots. Signature
+        # verification stays enabled; no keyserver or host keyring is used.
+        command(["pacman-key", "--init"])
+        command(["pacman-key", "--populate", "archlinux"])
         command(["pacman", "--config", str(provision_config), "--root", str(rootfs), "--dbpath", str(rootfs / "var/lib/pacman"), "--cachedir", "/var/cache/pacman/pkg", "--gpgdir", "/etc/pacman.d/gnupg", "-Sy", "--noconfirm", "base", "linux", "python"], timeout=900)
         command(["chroot", str(rootfs), "systemd-sysusers"])
         (rootfs / "etc/waffle-empty-skel").mkdir()
