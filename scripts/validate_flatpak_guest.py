@@ -19,7 +19,10 @@ import validate_arch as native
 import validate_system as vm
 
 TEST = "signed_flatpak_lifecycle"
-PHASES = ("client-reconnected", "signed-install", "failed-download", "reapproved-update", "verified-removal", "reconciled-journal")
+PHASES = ("client-reconnected", "signed-install", "failed-download", "reapproved-update",
+          "verified-removal", "reconciled-journal", "external-runtime-change",
+          "partial-install-quarantined")
+TRANSFERS = ("install", "failed_update", "updated", "partial_install")
 
 
 def stage(tests: Path, workspace: Path) -> None:
@@ -57,19 +60,28 @@ def parse_result(result: subprocess.CompletedProcess) -> dict:
     native.require([int(n) for n, _, _ in counts] == [2, 1, 1], "Unexpected operation counts.")
     payloads = [int(n) for _, _, n in counts]
     native.require(payloads[0] >= 384 * 1024 and payloads[1] >= 384 * 1024 and payloads[2] == 0
-                   and text.splitlines().count("Flatpak payload refused by fixture") == 1,
+                   and text.splitlines().count("Flatpak payload refused by fixture") == 2,
                    "Missing HTTP transfer or refusal evidence.")
     live = re.findall(r"(?m)^live progress: event (\d+), operation (\d+), bytes (\d+)$", text)
-    native.require(len(live) == 3 and all(int(seq) > 0 for seq, _, _ in live)
-                   and [int(op) for _, op, _ in live] == [2, 1, 1]
-                   and any(int(size) > 0 for _, _, size in live),
+    native.require(len(live) == len(TRANSFERS) and all(int(seq) > 0 for seq, _, _ in live)
+                   and [int(op) for _, op, _ in live] == [2, 1, 1, 2]
+                   and int(live[0][2]) > 0 and int(live[2][2]) > 0,
                    "The reconnected client did not observe live progress.")
-    return {"phases": list(PHASES), "live_progress": [
-                {"event": int(seq), "operation": int(op), "bytes": int(size)}
-                for seq, op, size in live], "scope": "user", "signature_verification": "enabled",
-            "operation_counts": [int(n) for n, _, _ in counts],
-            "reported_transferred_bytes": [int(n) for _, n, _ in counts],
-            "served_payload_bytes": payloads}
+    return {
+        "phases": list(PHASES),
+        "live_progress": [
+            {"transfer": label, "event": int(seq), "operation": int(op), "bytes": int(size)}
+            for label, (seq, op, size) in zip(TRANSFERS, live, strict=True)
+        ],
+        "scope": "user",
+        "signature_verification": "enabled",
+        "operation_counts": [int(n) for n, _, _ in counts],
+        "reported_transferred_bytes": [int(n) for _, n, _ in counts],
+        "served_payload_bytes": payloads,
+        "refused_payloads": 2,
+        "partial_install": {"runtime_present": True, "app_present": False,
+                            "blocked_after_restart": True},
+    }
 
 
 SOCKET = Path("/home/waffle/flatpak-http-test/run/transactions-test.sock")

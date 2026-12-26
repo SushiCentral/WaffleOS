@@ -14,8 +14,6 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from flatpak_vm import (APP, DATA, REMOTE, ROOT, RUNTIME, URL, Adapter, boundary,
                         environment, exclusive, keyfile_bytes, require, sha)
-
-
 from flatpak_vm_http import serve
 
 
@@ -26,7 +24,7 @@ def run(*args: str) -> str:
 
 
 def publish(version: str) -> None:
-    require(version in ("one", "two", "three"), "Unknown fixture version.")
+    require(version in ("one", "two", "three", "four"), "Unknown fixture version.")
     repo = str(ROOT / "repo")
     keys = str(ROOT / "keys")
     if version == "one":
@@ -52,7 +50,7 @@ def publish(version: str) -> None:
     executable.chmod(0o755)
     # A distinct, incompressible payload makes the transfer observable.
     (app / "files/payload").write_bytes(os.urandom(384 * 1024))
-    shared = "ipc;network;" if version == "three" else "ipc;"
+    shared = "ipc;network;" if version in ("three", "four") else "ipc;"
     (app / "metadata").write_text(
         f"[Application]\nname={APP.split('/')[1]}\nruntime={RUNTIME[8:]}\n"
         "sdk=org.example.Sdk/x86_64/1\ncommand=waffle-test\n"
@@ -79,6 +77,16 @@ def main() -> None:
         for name in ("home", "config", "data", "cache", "run", "journal"):
             (ROOT / name).mkdir(mode=0o700)
     environment()
+    if action == "external-runtime-removal":
+        # A second package manager changes the reviewed dependency set. Use
+        # the independent CLI, with only the disposable runtime present.
+        _, _, installed = Adapter().snapshot()
+        require(set(installed) == {RUNTIME}, "Only the unused fixture runtime may be removed.")
+        run("flatpak", "--user", "uninstall", "--noninteractive", "--no-related", RUNTIME)
+        _, _, installed = Adapter().snapshot()
+        require(not installed, "The external change did not finish.")
+        print(json.dumps(installed))
+        return
     with exclusive():
         if action == "block":
             (ROOT / "block-payload").touch(mode=0o600, exist_ok=False)

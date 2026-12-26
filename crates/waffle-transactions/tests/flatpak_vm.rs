@@ -283,6 +283,81 @@ async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
     server.close().await.map_err(|_| Failure::Transport)?;
     println!("phase: verified-removal");
     println!("phase: reconciled-journal");
+    partial_install().await?;
     println!("signed_flatpak_lifecycle: PASS");
+    Ok(())
+}
+
+/// An independent Flatpak command removes a now-unused dependency between
+/// approval and execution. A fresh app object then fails *after* the runtime
+/// has been deployed. Neither retry nor restart may erase that partial result.
+async fn partial_install() -> Result<(), Failure> {
+    let read = async |what| fixture(what).await.map_err(|_| Failure::Planning);
+    let before = read("four").await?;
+    assert_eq!(before.len(), 1);
+    let server = listen(journal()?)?;
+    let client = &server.client;
+    let review = client.prepare("partial", intent(Action::Install)).await?;
+    assert_eq!(review.plan.changes.len(), 1);
+    client.approve(review.id, review.revision).await?;
+    assert!(read("external-runtime-removal").await?.is_empty());
+    client.execute(review.id, review.revision).await?;
+    let changed = settle(client, review.id).await?;
+    assert_eq!(changed.state, State::AwaitingReview);
+    assert_eq!(changed.revision, review.revision + 1);
+    assert_ne!(changed.plan.basis, review.plan.basis);
+    assert_eq!(changed.plan.changes.len(), 2);
+    assert_eq!(changed.plan.changes[0].reference, APP);
+    assert_eq!(
+        changed.plan.changes[0].to_commit,
+        review.plan.changes[0].to_commit
+    );
+    assert_eq!(changed.plan.changes[1].reference, RUNTIME);
+    assert_eq!(
+        changed.plan.changes[1].to_commit.as_ref(),
+        Some(&before[RUNTIME].0)
+    );
+    assert_eq!(
+        client.execute(review.id, review.revision).await,
+        Err(Failure::Conflict)
+    );
+    assert_eq!(
+        client.execute(changed.id, changed.revision).await,
+        Err(Failure::InvalidState)
+    );
+    assert!(matches!(UserFlatpak.apply(&review.plan).await,
+                     ApplyOutcome::Changed(ref p) if *p == changed.plan));
+    assert!(read("inventory").await?.is_empty());
+    println!("phase: external-runtime-change");
+
+    assert!(read("block").await?.is_empty());
+    let partial = execute(client, &changed).await?;
+    assert!(matches!(partial.state, State::OutcomeUnknown { .. }));
+    assert_eq!(read("unblock").await?, before);
+    assert_eq!(
+        client.reconcile(partial.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(client.status(partial.id).await?, partial);
+    server.close().await.map_err(|_| Failure::Transport)?;
+    let server = listen(journal()?)?;
+    let client = &server.client;
+    assert_eq!(client.status(partial.id).await?, partial);
+    assert_eq!(
+        client.reconcile(partial.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(client.execute(partial.id, partial.revision).await?, partial);
+    assert_eq!(
+        client.prepare("partial", intent(Action::Install)).await?,
+        partial
+    );
+    assert_eq!(
+        client.prepare("new-key", intent(Action::Install)).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(read("inventory").await?, before);
+    server.close().await.map_err(|_| Failure::Transport)?;
+    println!("phase: partial-install-quarantined");
     Ok(())
 }

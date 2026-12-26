@@ -46,7 +46,10 @@ class Repository(BaseHTTPRequestHandler):
         if path is None or path.stat().st_size > MAX_OBJECT:
             self.send_error(404)
             return
-        if path.suffix == ".filez" and (ROOT / "block-payload").exists():
+        # Block only the app's large, unique object. In a new installation
+        # the runtime must be able to finish before this fault is injected.
+        if (path.suffix == ".filez" and path.stat().st_size >= 384 * 1024
+                and (ROOT / "block-payload").exists()):
             self.server.denied.set()
             self.send_error(404)
             return

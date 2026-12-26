@@ -174,15 +174,23 @@ class BoundaryTests(unittest.TestCase):
             "live progress: event 4, operation 2, bytes 390000",
             "live progress: event 2, operation 1, bytes 10",
             "live progress: event 3, operation 1, bytes 391000",
+            "Flatpak payload refused by fixture",
+            "live progress: event 4, operation 2, bytes 1686",
             "signed_flatpak_lifecycle: PASS",
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
         ])
         parse = lambda body, code=0: guest.parse_result(SimpleNamespace(stdout=body, returncode=code))
-        self.assertEqual(parse(output)["operation_counts"], [2, 1, 1])
+        observations = parse(output)
+        self.assertEqual(observations["operation_counts"], [2, 1, 1])
+        self.assertEqual(observations["live_progress"][-1]["transfer"], "partial_install")
+        self.assertTrue(observations["partial_install"]["blocked_after_restart"])
         for text in (output.replace("signed-install", "failed"),
                      output.replace("completed 2", "completed 1"),
                      output.replace("1 passed", "0 passed"), output.replace("served 400000", "served 0"),
-                     output.replace("Flatpak payload refused by fixture", ""),
+                     output.replace("Flatpak payload refused by fixture", "", 1),
+                     output.replace("phase: partial-install-quarantined", ""),
+                     output.replace("bytes 391000", "bytes 0"),
+                     output.replace("event 4, operation 2, bytes 1686", ""),
                      output.replace("operation 2,", "operation 3,"), output * 2, output + "x" * 65536):
             with self.assertRaises(vm.native.ValidationError):
                 parse(text)
