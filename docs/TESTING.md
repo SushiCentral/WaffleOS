@@ -9,6 +9,41 @@ test counts describe those revisions. For the combined workspace, run the
 The installed package upgrade, synthetic full-system upgrade, delegated
 cgroup and signed user Flatpak tests each run in separate guests.
 
+## Runtime checks and package build — 27 December 2026
+
+The [clean development package](validation/arch-runtime-package-2026-12-27.json)
+from `dd479ee` passed the release check with 118 Rust tests and 105 Python
+tests. Its 98-file manifest included notices for 48 Rust dependencies. The
+staged daemon returned the expected error for both update lists and both
+exact commit queries when a remote was absent. The unsigned local package
+has SHA-256 `98bff99f8ed32c412d4e62c72125c8f07f8386a1001b828892951863ae5874fd`.
+
+The [installed upgrade](validation/system-vm-runtime-upgrade-2026-12-27.json)
+verified that exact archive in an offline 640 MiB guest. The API 1 and 2
+clients refused mismatched daemons. An explicit restart activated 0.2.0.
+With both servers offline, the packaged reader matched all eight deployed
+and cached commits for the same app and runtime in two signed installations.
+An empty system installation returned no direct app declarations. After
+seeding both scopes, each returned one. Cross-scope and wrong-kind lookups
+failed. All deployed commits stayed unchanged. The guest removed the package
+after testing the service lifecycle and reinstallation. TCG-specific read
+timeouts applied only in the guest.
+
+The [full inventory rerun](validation/system-vm-paged-inventory-2026-12-27.json)
+used the same archives. All 250 installed names and versions matched
+an independent pacman query on pages of 100, 100 and 50. The outer
+runner checked the original package hashes, the API transition, the
+service lifecycle, every page count and both Flatpak installations.
+The replay tests reject an incomplete first-page-only result.
+
+The [polkit revalidation guest](validation/polkit-revalidation-2026-12-27.json)
+recorded denial, early cancellation, dismissal and two grants. The first
+grant became stale when the signed database changed before execution.
+Reusing that review failed. Two connections held valid reviews for the
+same initial state. One grant committed the fixture once. The other
+review then failed as stale before another policy check. The serialized
+guest dispatcher used a process-scoped dismissal agent and no credentials.
+
 ## Recovery and packaged reads — 27 December 2026
 
 The [Arch container](validation/flatpak-repair-container-2026-12-27.json)

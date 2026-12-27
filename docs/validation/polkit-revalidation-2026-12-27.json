@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "subject": "system-bus-unique-name",
+    "decisions": [
+      "denied",
+      "cancelled",
+      "dismissed",
+      "allowed",
+      "allowed"
+    ],
+    "denial_and_cancellation_unchanged": true,
+    "refusals": [
+      "root",
+      "other-user",
+      "same-uid-other-connection",
+      "duplicate",
+      "wrong-signature",
+      "unknown-method",
+      "altered-plan",
+      "signed-repository-change",
+      "cancelled",
+      "replay"
+    ],
+    "disconnect": "discarded",
+    "after_grant": {
+      "changed_signed_database": "stale",
+      "commits": 0,
+      "replay": "unknown"
+    },
+    "overlapping_reviews": {
+      "connections": 2,
+      "commits": 1,
+      "policy_checks": 1,
+      "second": "stale",
+      "replay": "unknown"
+    },
+    "commits": 1,
+    "package": "waffle-upgrade-fixture",
+    "installed": "2.0-1",
+    "journal": "committed",
+    "challenge": "process-scoped-agent-dismissed",
+    "interactive_authentication": false,
+    "credentials_requested": false
+  },
+  "guest_memory_mib": 640,
+  "translation_cache_mib": 128,
+  "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+  "source_note": "Source tree 65fb3eddf1e207e6405f787afd5d67293cc2cb15. Test code matches dd479ee. Offline systemd guest. One positive polkit decision became stale after a signed database change. Two independent connections held reviews. Only one review led to a commit. No credentials or production rules."
+}

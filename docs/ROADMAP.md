@@ -48,11 +48,12 @@ The detailed sequence, rationale and completion gates are in
   still needs verification before ordinary requests resume.
   The guest is independent of the production API 2 daemon.
 
-- The [polkit guest](validation/polkit-dismiss-2026-12-27.json) binds a
+- The [polkit guest](validation/polkit-revalidation-2026-12-27.json) binds a
   one-time plan review to the sending D-Bus connection and its UNIX user.
-  The test verified denial, early cancellation, dismissal of a live challenge,
-  signed repository drift, one allowed commit and replay refusal. A desktop
-  prompt and actual credential validation remain open.
+  Denial, early cancellation and dismissal of a live challenge left the
+  fixture unchanged. A signed repository change after a grant blocked the
+  commit. Two overlapping reviews allowed one commit and refused replay.
+  Desktop authentication and parallel dispatch remain open.
 - A VM-only authorized-upgrade prototype passed an offline Arch QEMU test.
   It verifies package and database signatures, scoped sudo, stale approvals and changed digests, external
   lock preservation, and recovery refusal after an interrupted commit.
@@ -117,7 +118,7 @@ test binaries. The normal Arch package runs the read-only daemon.
 1. Repeat the installed package lifecycle and API transition tests before releases.
    The [27 October attempt](SESSION_REPORT-2026-10-27-transactions.md) stopped
    before boot. The [December rerun](TESTING.md) completed the transition.
-2. Keep [same-name installation checks](validation/system-vm-scope-upgrade-2026-12-27.json)
+2. Keep [same-name installation checks](validation/system-vm-runtime-upgrade-2026-12-27.json)
    in package validation. Exercise cases where a user app relies on a
    system-provided runtime, stale catalogs and disappearing remotes.
 3. Exercise the packaged reader's per-command control groups across more user

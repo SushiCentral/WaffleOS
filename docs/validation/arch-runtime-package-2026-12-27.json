@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "started_utc": "2026-12-27T22:46:19.781311+00:00",
+  "status": "passed",
+  "checks": [
+    {
+      "name": "makepkg build/check/package",
+      "exit_code": 0
+    }
+  ],
+  "observations": {
+    "files": 98,
+    "exact_manifest": "passed",
+    "license_packages": 48,
+    "packaged_binaries_native_read": "passed",
+    "packaged_installed_inventory": "passed",
+    "packaged_updates": "passed",
+    "app_updates_without_remote": "unavailable",
+    "runtime_updates_without_remote": "unavailable",
+    "exact_lookups_without_remote": "unavailable",
+    "packaged_upgrade_preview": "passed",
+    "offline_user_unit_verify": "passed",
+    "global_install": "not performed",
+    "systemd_start": "not tested"
+  },
+  "archive": "waffle-foundation-0.2.0-1-x86_64.pkg.tar.zst",
+  "sha256": "98bff99f8ed32c412d4e62c72125c8f07f8386a1001b828892951863ae5874fd",
+  "versions": {
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Arch Linux rust 1:1.99.1-1)",
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27) (Arch Linux rust 1:1.99.1-1)",
+    "pacman": ".--.                  Pacman v7.1.0 - libalpm v16.0.1\n/ _.-' .-.  .-.  .-.   Copyright (C) 2006-2025 Pacman Development Team\n\\  '-. '-'  '-'  '-'   Copyright (C) 2002-2006 Judd Vinet\n '--'\n                       This program may be freely redistributed under\n                       the terms of the GNU General Public License.",
+    "systemd-analyze": "systemd 262 (262.1-1-arch)\n+PAM +AUDIT -SELINUX +APPARMOR -IMA +IPE +SMACK +SECCOMP +GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 +KMOD +LIBCRYPTSETUP +LIBCRYPTSETUP_PLUGINS +LIBFDISK +PCRE2 +PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD +BPF_FRAMEWORK +BTF +XKBCOMMON +UTMP +LIBARCHIVE"
+  },
+  "finished_utc": "2026-12-27T22:52:43.062001+00:00",
+  "source_note": "Built from a clean export of dd479ee848578c7c528880e4e088e9c6fc03a8a8. Local development package only. The package check ran 118 Rust tests and 105 Python tests. The staged daemon and client refused app and runtime catalog reads without a configured remote."
+}
