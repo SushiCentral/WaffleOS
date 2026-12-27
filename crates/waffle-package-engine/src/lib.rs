@@ -8,10 +8,10 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio::sync::Semaphore;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{
-    FlatpakUpdates, InstalledPackage, InstalledQuery, InstalledResults, MAX_PACKAGE_UPDATES,
-    MAX_SEARCH_RESULTS, MAX_UPGRADE_PREVIEW_ITEMS, PackageCandidate, PackageQuery, PackageSource,
-    PackageUpdate, PackageUpdates, ProviderFailure, SearchResults, UpgradePreview,
-    valid_package_update, validate_candidate, validate_id, validate_installed,
+    FlatpakUpdateInfo, FlatpakUpdates, InstalledPackage, InstalledQuery, InstalledResults,
+    MAX_PACKAGE_UPDATES, MAX_SEARCH_RESULTS, MAX_UPGRADE_PREVIEW_ITEMS, PackageCandidate,
+    PackageQuery, PackageSource, PackageUpdate, PackageUpdates, ProviderFailure, SearchResults,
+    UpgradePreview, valid_package_update, validate_candidate, validate_id, validate_installed,
     validate_upgrade_preview,
 };
 
@@ -34,6 +34,10 @@ pub trait Provider: Send + Sync {
     }
     /// List cached system repository updates when supported by this provider.
     fn updates(&self) -> Task<'_, Vec<PackageUpdate>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// Compare installed and catalog commits for a single deployed app.
+    fn flatpak_update_info<'a>(&'a self, _id: &'a str) -> Task<'a, FlatpakUpdateInfo> {
         Box::pin(async { Err(unavailable()) })
     }
     /// Read app update candidates from a configured remote. No inventory-only fallback.

@@ -489,6 +489,8 @@ def smoke(report: dict, remote: str | None, scope: str = "system") -> None:
                     }
                 else:
                     check_missing_flatpak_remote(cli_response(client, env, "updates", "flatpak"))
+                    check_missing_flatpak_remote(cli_response(
+                        client, env, "update-info", "flatpak", "org.example.Test/x86_64/stable"))
                     report["observations"]["flatpak_updates_without_remote"] = "unavailable"
                 for payload, code in [
                     (b"not-json", "malformed_request"),

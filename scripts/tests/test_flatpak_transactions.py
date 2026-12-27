@@ -357,6 +357,17 @@ class ContainerTests(unittest.TestCase):
         with self.assertRaises(vm.native.ValidationError):
             readers.verify_update({**data, "type": "updates"}, before, latest)
 
+    def test_comparison_requires_full_commits_with_matching_scope_and_identity(self):
+        before, latest = "a" * 64, "b" * 64
+        info = {"scope": "user", "remote": worker.REMOTE, "id": worker.APP[4:],
+                "installed_commit": before, "available_commit": latest}
+        data = {"type": "flatpak_update_info", "info": info}
+        readers.verify_info(data, before, latest)
+        for invalid in ({"remote": "wrong"}, {"scope": "system"}, {"id": worker.APP},
+                        {"installed_commit": before[:12]}, {"available_commit": before}):
+            with self.subTest(invalid=invalid), self.assertRaises(vm.native.ValidationError):
+                readers.verify_info({**data, "info": {**info, **invalid}}, before, latest)
+
     def test_cache_consent_never_enables_transaction_work(self):
         for enabled in ("", "true", "yes", "0", "10"):
             with patch.object(container.sys, "platform", "linux"), \

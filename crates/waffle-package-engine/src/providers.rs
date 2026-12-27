@@ -7,9 +7,9 @@ use crate::{
 use std::sync::Arc;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{
-    FlatpakUpdates, InstallationScope, InstalledPackage, PackageCandidate, PackageSource,
-    PackageUpdate, UpgradeAddition, UpgradePreview, UpgradeRemoval, UpgradeReplacement,
-    validate_id,
+    FlatpakUpdateInfo, FlatpakUpdates, InstallationScope, InstalledPackage, PackageCandidate,
+    PackageSource, PackageUpdate, UpgradeAddition, UpgradePreview, UpgradeRemoval,
+    UpgradeReplacement, validate_id,
 };
 
 /// Native read-only provider, with an injectable command boundary.
@@ -161,6 +161,37 @@ impl Provider for NativeProvider {
             }
             let output = self.runner.run(ReadCommand::PacmanUpdates).await?;
             parse_pacman_updates(&output)
+        })
+    }
+    fn flatpak_update_info<'a>(&'a self, id: &'a str) -> Task<'a, FlatpakUpdateInfo> {
+        Box::pin(async move {
+            let remote = self.remote.as_ref().ok_or_else(unavailable)?;
+            let scope = self.scope;
+            validate_id(PackageSource::Flatpak, id)?;
+            let local = self
+                .runner
+                .run(ReadCommand::FlatpakDeployment {
+                    id: id.into(),
+                    scope,
+                })
+                .await?;
+            let installed_commit = crate::flatpak_updates::exact_commit(&local, id, Some(remote))?;
+            let catalog = self
+                .runner
+                .run(ReadCommand::FlatpakCatalogCommit {
+                    id: id.into(),
+                    remote: remote.clone(),
+                    scope,
+                })
+                .await?;
+            let available_commit = crate::flatpak_updates::exact_commit(&catalog, id, None)?;
+            Ok(FlatpakUpdateInfo {
+                id: id.into(),
+                scope,
+                remote: remote.clone(),
+                installed_commit,
+                available_commit,
+            })
         })
     }
     fn flatpak_updates(&self) -> Task<'_, FlatpakUpdates> {

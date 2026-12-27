@@ -232,6 +232,23 @@ pub struct FlatpakUpdates {
     pub truncated: bool,
 }
 
+/// Full identities observed by two separate read-only Flatpak queries.
+/// Equality is valid. Different commits do not establish upgrade ordering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlatpakUpdateInfo {
+    /// Application/architecture/branch without the app/ prefix.
+    pub id: String,
+    /// Installation selected by the daemon.
+    pub scope: InstallationScope,
+    /// Configured remote, checked against the installed app's origin.
+    pub remote: String,
+    /// Full commit reported for the local deployment.
+    pub installed_commit: String,
+    /// Full commit reported by the selected catalog in cached mode.
+    pub available_commit: String,
+}
+
 /// Package selected for the add side of a full upgrade.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

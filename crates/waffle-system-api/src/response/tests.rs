@@ -193,3 +193,34 @@ fn validates_native_catalogs_and_resolver_references() {
         json!([{"old_name":"a","new_name":"b"}]);
     assert!(!accepted(&Operation::UpgradePreview {}, &preview));
 }
+
+#[test]
+fn exact_app_comparison_rejects_implicit_sources_and_incomplete_commits() {
+    let id = "org.example.App/x86_64/stable";
+    let op = Operation::FlatpakUpdateInfo { id: id.into() };
+    let mut wire =
+        json!({"version":API_VERSION,"id":1,"operation":{"type":"flatpak_update_info","id":id}});
+    assert!(crate::decode_request(wire.to_string().as_bytes()).is_ok());
+    for key in ["remote", "scope", "apply", "commit"] {
+        wire["operation"][key] = json!("x");
+        assert!(crate::decode_request(wire.to_string().as_bytes()).is_err());
+        if let Some(fields) = wire["operation"].as_object_mut() {
+            fields.remove(key);
+        }
+    }
+    let reply = success(
+        json!({"type":"flatpak_update_info","info":{"scope":"user","remote":"test","id":id,
+        "installed_commit":"a".repeat(64),"available_commit":"a".repeat(64)}}),
+    );
+    assert!(accepted(&op, &reply));
+    for (key, value) in [
+        ("id", "org.example.Other/x86_64/stable"),
+        ("remote", "--other"),
+        ("installed_commit", "abcdeffedcba"),
+        ("available_commit", ""),
+    ] {
+        let mut bad = reply.clone();
+        bad["outcome"]["data"]["info"][key] = json!(value);
+        assert!(!accepted(&op, &bad));
+    }
+}

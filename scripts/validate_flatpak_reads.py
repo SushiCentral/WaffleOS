@@ -30,6 +30,13 @@ def verify_update(data: dict, before: str, latest: str) -> None:
                    "Indistinguishable Flatpak update commits.")
 
 
+def verify_info(data: dict, before: str, latest: str, scope: str = "user") -> None:
+    expected = {"id": worker.APP[4:], "scope": scope, "remote": worker.REMOTE,
+                "installed_commit": before, "available_commit": latest}
+    native.require(data == {"type": "flatpak_update_info", "info": expected},
+                   "App details differ from the independent full commit queries.")
+
+
 def require_markers() -> None:
     vm.require_guest()
     args = set(Path("/proc/cmdline").read_text().split())
@@ -79,11 +86,12 @@ def check_system_scope() -> None:
     inventory = vm.user_cli("installed", "flatpak")["results"]
     native.require(inventory["total"] == 0 and not inventory["failures"] and not inventory["packages"],
                    "System scope saw another installation.")
-    result = vm.user_command("/usr/bin/waffle-client", "updates", "flatpak", ok=False)
-    response = json.loads(result.stdout)
-    native.require(result.returncode != 0 and response["outcome"]["status"] == "error"
-                   and response["outcome"]["error"]["code"] == "backend_failure",
-                   "Missing system remote was hidden or another scope was used.")
+    for args in (("updates", "flatpak"), ("update-info", "flatpak", worker.APP[4:])):
+        result = vm.user_command("/usr/bin/waffle-client", *args, ok=False)
+        response = json.loads(result.stdout)
+        native.require(result.returncode != 0 and response["outcome"]["status"] == "error"
+                       and response["outcome"]["error"]["code"] == "backend_failure",
+                       "Missing system remote was hidden or another scope was used.")
 
 
 def check_user_scope(before: str, latest: str) -> None:
@@ -94,6 +102,7 @@ def check_user_scope(before: str, latest: str) -> None:
     native.require(item.get("id") == worker.APP[4:] and item.get("scope") == "user"
                    and item.get("origin") == worker.REMOTE and item.get("source") == "flatpak",
                    "User inventory returned the wrong ref, remote or scope.")
+    verify_info(vm.user_cli("update-info", "flatpak", worker.APP[4:]), before, latest)
     pid = int(vm.unit("show", "waffled.service", "-p", "MainPID", "--value").stdout)
     native.require(pid > 1, "Missing packaged read service.")
     parent = vm.delegated_unit(Path(f"/proc/{pid}/cgroup").read_text())
@@ -129,5 +138,6 @@ def run() -> dict:
     native.require(native_commits() == (before, latest), "Read-only queries changed commit identities.")
     return {"configured_remote": worker.REMOTE, "installed_user_apps": 1, "installed_system_apps": 0,
             "system_remote_missing": "refused", "matched_full_commits": True, "server_stopped": True,
+            "exact_comparison": True, "cross_scope_lookup": "refused",
             "delegated_flatpak_seen": True, "children_removed": True, "commits_unchanged": True,
             "mutations_enabled": False}

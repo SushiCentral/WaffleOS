@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Shared identity and size invariants for providers and client replies.
 use super::{
-    FlatpakUpdate, InstallationScope, InstalledPackage, PackageCandidate, PackageSource,
-    PackageUpdate, UpgradePreview, validate_id,
+    FlatpakUpdate, FlatpakUpdateInfo, InstallationScope, InstalledPackage, PackageCandidate,
+    PackageSource, PackageUpdate, UpgradePreview, validate_id,
 };
 use waffle_core::{ErrorCode, Result, WaffleError};
 
@@ -25,6 +25,20 @@ pub fn valid_commit_prefix(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// An exact commit identity, as opposed to the prefix used in a list.
+pub fn valid_flatpak_commit(value: &str) -> bool {
+    value.len() == 64 && valid_commit_prefix(value)
+}
+
+/// Verify a comparison is complete and belongs to the requested application.
+pub fn valid_app_info(item: &FlatpakUpdateInfo, id: &str) -> bool {
+    item.id == id
+        && validate_id(PackageSource::Flatpak, id).is_ok()
+        && valid_remote(&item.remote)
+        && valid_flatpak_commit(&item.installed_commit)
+        && valid_flatpak_commit(&item.available_commit)
 }
 
 /// The display prefixes must distinguish the two versions of this exact app.

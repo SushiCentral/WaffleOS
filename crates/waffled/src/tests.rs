@@ -16,6 +16,12 @@ impl CommandRunner for Fixture {
                 ReadCommand::FlatpakUpdates { remote, .. } if remote == "example" => {
                     Ok("app/org.example.Calculator/x86_64/stable\texample\t123456789abc\n".into())
                 }
+                ReadCommand::FlatpakDeployment { id, .. } => {
+                    Ok(format!("app/{id} example {}\n", "a".repeat(64)))
+                }
+                ReadCommand::FlatpakCatalogCommit { id, remote, .. } if remote == "example" => {
+                    Ok(format!("app/{id} {}\n", "b".repeat(64)))
+                }
                 ReadCommand::FlatpakActive { .. } => {
                     Ok("org.example.Calculator/x86_64/stable\texample\t000000000001\n".into())
                 }
@@ -64,6 +70,9 @@ async fn read_only_vertical_slice_over_framed_transport()
         Operation::SystemInfo {},
         Operation::Updates {},
         Operation::FlatpakUpdates {},
+        Operation::FlatpakUpdateInfo {
+            id: "org.example.Calculator/x86_64/stable".into(),
+        },
         Operation::UpgradePreview {},
         Operation::Search {
             query: waffle_system_api::packages::PackageQuery {
@@ -86,23 +95,27 @@ async fn read_only_vertical_slice_over_framed_transport()
         let (client, server) = tokio::io::duplex(65536);
         let task = tokio::spawn(async move { service.serve_one(server, Some(1000)).await });
         let mut client = BufReader::new(client);
-        write_frame(
-            client.get_mut(),
-            &Request {
-                version: API_VERSION,
-                id: 42,
-                operation: operation.clone(),
-            },
-            MAX_REQUEST_BYTES,
-        )
-        .await?;
-        let response: Response =
-            serde_json::from_slice(&read_frame(&mut client, MAX_RESPONSE_BYTES).await?)?;
+        let request = Request {
+            version: API_VERSION,
+            id: 42,
+            operation: operation.clone(),
+        };
+        write_frame(client.get_mut(), &request, MAX_REQUEST_BYTES).await?;
+        let response = waffle_system_api::decode_response(
+            &read_frame(&mut client, MAX_RESPONSE_BYTES).await?,
+            &request,
+        )?;
         assert_eq!(response.id, Some(42));
         let Outcome::Ok { data } = response.outcome else {
             return Err("Unexpected service failure".into());
         };
         match (operation, data) {
+            (Operation::FlatpakUpdateInfo { id }, Data::FlatpakUpdateInfo { info }) => {
+                assert_eq!(info.id, id);
+                assert_eq!(info.remote, "example");
+                assert_eq!(info.installed_commit, "a".repeat(64));
+                assert_eq!(info.available_commit, "b".repeat(64));
+            }
             (Operation::FlatpakUpdates {}, Data::FlatpakUpdates { results }) => {
                 assert_eq!(
                     results.scope,

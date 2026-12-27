@@ -4,7 +4,7 @@ use crate::{
     API_VERSION, Data, MAX_RESPONSE_BYTES, Operation, Outcome, Request, Response,
     packages::{
         MAX_PACKAGE_UPDATES, MAX_SEARCH_RESULTS, PackageSource, ProviderFailure, safe_text,
-        valid_app_update, valid_package_update, valid_remote, validate_candidate,
+        valid_app_info, valid_app_update, valid_package_update, valid_remote, validate_candidate,
         validate_installed, validate_upgrade_preview,
     },
 };
@@ -137,6 +137,9 @@ fn valid_data(operation: &Operation, data: &Data) -> bool {
                 MAX_PACKAGE_UPDATES,
             ) && results.packages.is_sorted_by(|a, b| a.name < b.name)
                 && results.packages.iter().all(valid_package_update)
+        }
+        (Operation::FlatpakUpdateInfo { id }, Data::FlatpakUpdateInfo { info }) => {
+            valid_app_info(info, id)
         }
         (Operation::FlatpakUpdates {}, Data::FlatpakUpdates { results }) => {
             valid_remote(&results.remote)

@@ -239,6 +239,8 @@ mod tests {
             r#"{"Read":{"FlatpakCatalog":{"scope":"user","remote":"../other"}}}"#,
             r#"{"Read":{"FlatpakUpdates":{"scope":"user","remote":"--refresh"}}}"#,
             r#"{"Read":{"FlatpakActive":{"scope":"system","apply":true}}}"#,
+            r#"{"Read":{"FlatpakDeployment":{"scope":"user","id":"--help"}}}"#,
+            r#"{"Read":{"FlatpakCatalogCommit":{"scope":"system","id":"org.example.Test/x86_64/stable","remote":"--unsafe"}}}"#,
             r#"{"Read":{"PacmanInstall":"bash"}}"#,
             r#"{"Preview":{"path":"/bin/other"}}"#,
             r#"{"exec":"/usr/bin/pacman"}"#,

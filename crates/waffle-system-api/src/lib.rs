@@ -6,8 +6,8 @@ mod response;
 pub use response::decode_response;
 
 use packages::{
-    FlatpakUpdates, InstalledQuery, InstalledResults, PackageCandidate, PackageQuery,
-    PackageSource, PackageUpdates, SearchResults, UpgradePreview, validate_id,
+    FlatpakUpdateInfo, FlatpakUpdates, InstalledQuery, InstalledResults, PackageCandidate,
+    PackageQuery, PackageSource, PackageUpdates, SearchResults, UpgradePreview, validate_id,
 };
 use serde::{Deserialize, Serialize};
 use waffle_core::{ErrorCode, Result, WaffleError};
@@ -43,6 +43,11 @@ pub enum Operation {
     Updates {},
     /// Read application updates for the daemon's configured Flatpak remote.
     FlatpakUpdates {},
+    /// Compare the full installed and catalog commits of one exact app.
+    FlatpakUpdateInfo {
+        /// Application/architecture/branch. Scope and remote are fixed by the daemon.
+        id: String,
+    },
     /// Resolve a full system upgrade against existing Arch package data.
     UpgradePreview {},
     /// Search configured package sources.
@@ -76,6 +81,7 @@ impl Request {
         match &self.operation {
             Operation::Search { query } => query.validate(),
             Operation::Metadata { source, id } => validate_id(*source, id),
+            Operation::FlatpakUpdateInfo { id } => validate_id(PackageSource::Flatpak, id),
             Operation::Installed { query } => query.validate(),
             _ => Ok(()),
         }
@@ -199,6 +205,11 @@ pub enum Data {
     FlatpakUpdates {
         /// Display-only commit prefixes, explicit scope and remote.
         results: FlatpakUpdates,
+    },
+    /// Observed commit identities for the same app on the same remote.
+    FlatpakUpdateInfo {
+        /// Both commit IDs are complete and may be equal.
+        info: FlatpakUpdateInfo,
     },
     /// Update candidates found without refreshing any repository.
     Updates {

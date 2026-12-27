@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use waffle_config::valid_remote;
 use waffle_core::Result;
 use waffle_system_api::packages::{
-    FlatpakUpdate, FlatpakUpdates, InstallationScope, MAX_PACKAGE_UPDATES, PackageSource,
-    valid_app_update, valid_commit_prefix, validate_id,
+    FlatpakUpdate, FlatpakUpdateInfo, FlatpakUpdates, InstallationScope, MAX_PACKAGE_UPDATES,
+    PackageSource, valid_app_info, valid_app_update, valid_commit_prefix, valid_flatpak_commit,
+    validate_id,
 };
 
 fn row(line: &str) -> Result<(&str, &str, &str)> {
@@ -65,7 +66,44 @@ pub(super) fn compare(
     })
 }
 
+/// Parse only the exact single-row output requested by the two info commands.
+/// The installed row must name the configured remote before a catalog lookup.
+pub(super) fn exact_commit(output: &str, id: &str, origin: Option<&str>) -> Result<String> {
+    let line = output.strip_suffix('\n').unwrap_or(output);
+    let mut fields = line.split(' ');
+    if fields.next().and_then(|value| value.strip_prefix("app/")) != Some(id)
+        || origin.is_some_and(|expected| fields.next() != Some(expected))
+    {
+        return Err(backend_failure());
+    }
+    let commit = fields
+        .next()
+        .filter(|value| valid_flatpak_commit(value))
+        .ok_or_else(backend_failure)?;
+    if fields.next().is_some() {
+        return Err(backend_failure());
+    }
+    Ok(commit.into())
+}
+
 impl PackageEngine {
+    /// Read the two full commit identities. This is an observation, not an
+    /// authorization, ordering guarantee, or an atomic snapshot.
+    pub async fn flatpak_update_info(&self, id: &str) -> Result<FlatpakUpdateInfo> {
+        validate_id(PackageSource::Flatpak, id)?;
+        let _permit = self.gate.try_acquire().map_err(|_| busy())?;
+        let result = self
+            .providers
+            .get(&PackageSource::Flatpak)
+            .ok_or_else(unavailable)?
+            .flatpak_update_info(id)
+            .await?;
+        if !valid_app_info(&result, id) {
+            return Err(backend_failure());
+        }
+        Ok(result)
+    }
+
     /// List cached application update candidates for the configured installation.
     /// Runtime updates and other remotes are outside this operation's scope.
     pub async fn flatpak_updates(&self) -> Result<FlatpakUpdates> {
@@ -119,8 +157,11 @@ mod tests {
         fn run(&self, command: ReadCommand) -> Task<'_, String> {
             Box::pin(async move {
                 let output = match &command {
-                    ReadCommand::FlatpakUpdates { .. } => &self.remote,
-                    ReadCommand::FlatpakActive { .. } => &self.local,
+                    ReadCommand::FlatpakUpdates { .. }
+                    | ReadCommand::FlatpakCatalogCommit { .. } => &self.remote,
+                    ReadCommand::FlatpakActive { .. } | ReadCommand::FlatpakDeployment { .. } => {
+                        &self.local
+                    }
                     _ => return Err(backend_failure()),
                 };
                 self.calls
@@ -144,6 +185,116 @@ mod tests {
         });
         let provider = NativeProvider::flatpak_scoped("selected".into(), scope, runner.clone())?;
         Ok((PackageEngine::new(vec![Arc::new(provider)])?, runner))
+    }
+
+    #[tokio::test]
+    async fn exact_comparison_checks_origin_before_querying_catalog() -> Result<()> {
+        let id = "org.example.Test/x86_64/stable";
+        let current = "a".repeat(64);
+        let local = format!("app/{id} selected {current}\n");
+        for (scope, arg) in [
+            (InstallationScope::User, "--user"),
+            (InstallationScope::System, "--system"),
+        ] {
+            for next in [current.clone(), "b".repeat(64)] {
+                let (engine, runner) = setup(&format!("app/{id} {next}\n"), &local, scope)?;
+                let info = engine.flatpak_update_info(id).await?;
+                assert_eq!(
+                    info,
+                    FlatpakUpdateInfo {
+                        id: id.into(),
+                        remote: "selected".into(),
+                        scope,
+                        installed_commit: current.clone(),
+                        available_commit: next
+                    }
+                );
+                let calls = runner.calls.lock().map_err(|_| backend_failure())?;
+                assert_eq!(calls.len(), 2);
+                let full = format!("app/{id}");
+                assert_eq!(
+                    calls[0].invocation()?,
+                    (
+                        "/usr/bin/flatpak",
+                        vec![
+                            arg.into(),
+                            "info".into(),
+                            "--show-ref".into(),
+                            "--show-origin".into(),
+                            "--show-commit".into(),
+                            "--".into(),
+                            full.clone()
+                        ]
+                    )
+                );
+                assert_eq!(
+                    calls[1].invocation()?,
+                    (
+                        "/usr/bin/flatpak",
+                        vec![
+                            arg.into(),
+                            "remote-info".into(),
+                            "--cached".into(),
+                            "--show-ref".into(),
+                            "--show-commit".into(),
+                            "--".into(),
+                            "selected".into(),
+                            full
+                        ]
+                    )
+                );
+            }
+        }
+        for bad in [
+            local.replace("selected", "other"),
+            local.replace("app/", "runtime/"),
+            local.replace("stable", "beta"),
+            local.replace(&current, "abc123"),
+            local.replace(&current, &"A".repeat(64)),
+            local.repeat(2),
+            format!("{local}diagnostic"),
+        ] {
+            let (engine, runner) = setup("", &bad, InstallationScope::User)?;
+            assert!(engine.flatpak_update_info(id).await.is_err());
+            assert_eq!(runner.calls.lock().map_err(|_| backend_failure())?.len(), 1);
+        }
+        for bad in [
+            format!("app/{id} extra {current}"),
+            format!("app/{id} {current}0"),
+            format!("app/{id} abc"),
+            format!("app/{id} {current}\n\n"),
+            format!("app/{id}-other {current}"),
+        ] {
+            let (engine, runner) = setup(&bad, &local, InstallationScope::User)?;
+            assert!(engine.flatpak_update_info(id).await.is_err());
+            assert_eq!(runner.calls.lock().map_err(|_| backend_failure())?.len(), 2);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn comparison_requires_a_valid_id_and_configured_remote() -> Result<()> {
+        let (engine, runner) = setup("", "", InstallationScope::User)?;
+        assert!(engine.flatpak_update_info("--unsafe").await.is_err());
+        let inventory = NativeProvider::flatpak_inventory(InstallationScope::User, runner.clone());
+        let inventory = PackageEngine::new(vec![Arc::new(inventory)])?;
+        assert!(matches!(
+            inventory
+                .flatpak_update_info("org.example.Test/x86_64/stable")
+                .await,
+            Err(waffle_core::WaffleError {
+                code: ErrorCode::BackendUnavailable,
+                ..
+            })
+        ));
+        assert!(
+            runner
+                .calls
+                .lock()
+                .map_err(|_| backend_failure())?
+                .is_empty()
+        );
+        Ok(())
     }
 
     #[tokio::test]

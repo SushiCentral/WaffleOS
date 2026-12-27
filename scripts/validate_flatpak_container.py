@@ -17,7 +17,7 @@ import sys
 import flatpak_vm as worker
 import validate_arch as native
 import validate_flatpak_guest as guest
-from validate_flatpak_reads import verify_update
+from validate_flatpak_reads import verify_info, verify_update
 import validate_system as vm
 
 TOOLS = Path("/opt/waffle-tests")
@@ -91,6 +91,11 @@ def update_candidate() -> dict:
                 native.wait_ready(process, path)
                 data = native.cli(cli, env, "updates", "flatpak")
                 verify_update(data, before, latest)
+                verify_info(native.cli(cli, env, "update-info", "flatpak", worker.APP[4:]), before, latest)
+                other = worker.APP[4:].rsplit("/", 1)[0] + "/other"
+                missing = native.cli_response(cli, env, "update-info", "flatpak", other)
+                native.require(missing["outcome"].get("error", {}).get("code") == "backend_failure",
+                               "Unknown app branch was silently substituted.")
                 native.require(native.cli(cli, env, "health")["mutations_enabled"] is False,
                                "Public daemon exposed mutations.")
                 native.stop_daemon(process, signal.SIGTERM)
@@ -100,7 +105,8 @@ def update_candidate() -> dict:
     native.require((before, latest) == (commit(False), commit(True)),
                    "Checking updates changed active or available commits.")
     return {"scope": "user", "configured_remote": worker.REMOTE, "packages": 1,
-            "server_stopped": True, "matched_full_commits": True, "installed_unchanged": True}
+            "server_stopped": True, "matched_full_commits": True, "installed_unchanged": True,
+            "exact_comparison": True, "unknown_branch": "refused"}
 
 
 def run() -> dict:

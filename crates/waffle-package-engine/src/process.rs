@@ -47,6 +47,22 @@ pub enum ReadCommand {
         /// Explicit system or daemon-owner user namespace.
         scope: InstallationScope,
     },
+    /// Read one deployed app's exact ref, origin and commit.
+    FlatpakDeployment {
+        /// Validated application/architecture/branch.
+        id: String,
+        /// Configured installation scope.
+        scope: InstallationScope,
+    },
+    /// Read the selected catalog commit only after the local origin matches.
+    FlatpakCatalogCommit {
+        /// Validated application/architecture/branch.
+        id: String,
+        /// Configured remote name.
+        remote: String,
+        /// Configured installation scope.
+        scope: InstallationScope,
+    },
     /// Read active app commits for comparison with pending updates.
     FlatpakActive {
         /// Same installation used by the cached listing.
@@ -150,6 +166,23 @@ impl ReadCommand {
                     remote.clone(),
                 ]))
             }
+            Self::FlatpakDeployment {id, scope} => {
+                validate_id(PackageSource::Flatpak,id)?;
+                Ok(("/usr/bin/flatpak", vec![
+                    scope_arg(*scope).into(), "info".into(), "--show-ref".into(),
+                    "--show-origin".into(), "--show-commit".into(), "--".into(), format!("app/{id}"),
+                ]))
+            }
+            Self::FlatpakCatalogCommit {id, remote, scope} => {
+                validate_id(PackageSource::Flatpak,id)?;
+                if !valid_remote(remote) {
+                    return Err(WaffleError::new(ErrorCode::InvalidInput, "Invalid configured Flatpak remote."));
+                }
+                Ok(("/usr/bin/flatpak", vec![
+                    scope_arg(*scope).into(), "remote-info".into(), "--cached".into(),
+                    "--show-ref".into(), "--show-commit".into(), "--".into(), remote.clone(), format!("app/{id}"),
+                ]))
+            }
             Self::FlatpakActive { scope } => Ok(("/usr/bin/flatpak", vec![
                 scope_arg(*scope).into(),
                 "list".into(),
@@ -214,6 +247,15 @@ mod tests {
                 scope: InstallationScope::User,
             },
             ReadCommand::FlatpakActive {
+                scope: InstallationScope::System,
+            },
+            ReadCommand::FlatpakDeployment {
+                id: "org.example.Test/x86_64/stable".into(),
+                scope: InstallationScope::User,
+            },
+            ReadCommand::FlatpakCatalogCommit {
+                id: "org.example.Test/x86_64/stable".into(),
+                remote: "example".into(),
                 scope: InstallationScope::System,
             },
         ] {
@@ -1101,7 +1143,10 @@ async fn run_process(
     // successful update check. Never send raw native diagnostics over IPC.
     if matches!(
         operation,
-        ReadCommand::FlatpakUpdates { .. } | ReadCommand::FlatpakActive { .. }
+        ReadCommand::FlatpakUpdates { .. }
+            | ReadCommand::FlatpakActive { .. }
+            | ReadCommand::FlatpakDeployment { .. }
+            | ReadCommand::FlatpakCatalogCommit { .. }
     ) && !stderr.is_empty()
     {
         return Err(crate::backend_failure());

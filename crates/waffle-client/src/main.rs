@@ -21,6 +21,10 @@ fn parse(args: &[String]) -> Result<Operation> {
         [command, source] if command == "updates" && source == "flatpak" => {
             Ok(Operation::FlatpakUpdates {})
         }
+        [command, selected, id] if command == "update-info" && selected == "flatpak" => {
+            waffle_system_api::packages::validate_id(PackageSource::Flatpak, id)?;
+            Ok(Operation::FlatpakUpdateInfo { id: id.clone() })
+        }
         [command] if command == "upgrade-preview" => Ok(Operation::UpgradePreview {}),
         [command] if command == "installed" => Ok(Operation::Installed {
             query: InstalledQuery::default(),
@@ -68,7 +72,7 @@ fn parse(args: &[String]) -> Result<Operation> {
 fn usage() -> WaffleError {
     WaffleError::new(
         ErrorCode::InvalidInput,
-        "Usage: waffle-client health | system-info | updates [flatpak] | upgrade-preview | search [system|flatpak] TEXT | metadata system|flatpak ID | installed [all|system|flatpak [OFFSET]]",
+        "Usage: waffle-client health | system-info | updates [flatpak] | update-info flatpak ID | upgrade-preview | search [system|flatpak] TEXT | metadata system|flatpak ID | installed [all|system|flatpak [OFFSET]]",
     )
 }
 
@@ -158,6 +162,21 @@ mod tests {
             Ok(Operation::Updates {})
         ));
         assert!(parse(&["updates".into(), "--refresh".into()]).is_err());
+    }
+
+    #[test]
+    fn exact_app_info_rejects_extra_arguments_and_other_sources() {
+        let id = "org.example.App/x86_64/stable";
+        let query = |source: &str, id: &str| vec!["update-info".into(), source.into(), id.into()];
+        assert!(matches!(
+            parse(&query("flatpak", id)),
+            Ok(Operation::FlatpakUpdateInfo { .. })
+        ));
+        assert!(parse(&query("system", id)).is_err());
+        assert!(parse(&query("flatpak", "--apply")).is_err());
+        let mut args = query("flatpak", id);
+        args.push("--user".into());
+        assert!(parse(&args).is_err());
     }
 
     #[test]
