@@ -22,8 +22,9 @@ TEST = "signed_flatpak_lifecycle"
 PHASES = ("client-reconnected", "signed-install", "permission-override-refused",
           "failed-download", "reapproved-update",
           "verified-removal", "reconciled-journal", "external-runtime-change",
-          "partial-inventory-verified", "partial-install-quarantined", "remote-change-refused")
-TRANSFERS = ("install", "failed_update", "updated", "partial_install")
+          "partial-inventory-verified", "partial-install-quarantined", "remote-change-refused",
+          "repair-requires-consent", "missing-app-repaired", "original-install-reconciled")
+TRANSFERS = ("install", "failed_update", "updated", "partial_install", "repair")
 
 
 def stage(tests: Path, workspace: Path) -> None:
@@ -63,15 +64,16 @@ def parse_result(result: subprocess.CompletedProcess) -> dict:
     native.require(end and tuple(re.findall(r"(?m)^phase: (.+)$", evidence)) == PHASES,
                    "Missing or out-of-order Flatpak lifecycle markers.")
     counts = re.findall(r"(?m)^Flatpak completed (\d+) operations, reported (\d+) bytes, served (\d+) bytes$", evidence)
-    native.require([int(n) for n, _, _ in counts] == [2, 1, 1], "Unexpected operation counts.")
+    native.require([int(n) for n, _, _ in counts] == [2, 1, 1, 1], "Unexpected operation counts.")
     payloads = [int(n) for _, _, n in counts]
     native.require(payloads[0] >= 384 * 1024 and payloads[1] >= 384 * 1024 and payloads[2] == 0
+                   and payloads[3] >= 384 * 1024
                    and evidence.splitlines().count("Flatpak payload refused by fixture") == 2,
                    "Missing HTTP transfer or refusal evidence.")
     live = re.findall(r"(?m)^live progress: event (\d+), operation (\d+), bytes (\d+)$", evidence)
     native.require(len(live) == len(TRANSFERS) and all(int(seq) > 0 for seq, _, _ in live)
-                   and [int(op) for _, op, _ in live] == [2, 1, 1, 2]
-                   and int(live[0][2]) > 0 and int(live[2][2]) > 0,
+                   and [int(op) for _, op, _ in live] == [2, 1, 1, 2, 1]
+                   and all(int(live[index][2]) > 0 for index in (0, 2, 4)),
                    "The reconnected client did not observe live progress.")
     return {
         "phases": list(PHASES),
@@ -87,6 +89,8 @@ def parse_result(result: subprocess.CompletedProcess) -> dict:
         "refused_payloads": 2,
         "partial_install": {"runtime_present": True, "app_present": False,
                             "blocked_after_restart": True, "inspection_after_restart": "matched"},
+        "repair": {"consent_after_restart": "required", "applied": ["app"],
+                   "runtime": "unchanged", "original_after_restart": "reconciled_applied"},
     }
 
 
@@ -134,7 +138,7 @@ def check_peers() -> dict[str, str]:
 
 def lifecycle(command: list[str], *, probe_accounts: bool) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
     """Report allowlisted progress only. Never echo raw diagnostics or secrets."""
-    deadline = time.monotonic() + 630
+    deadline = time.monotonic() + 820
     peers = {}
     capture = bytearray()
     announced = set()
@@ -180,7 +184,7 @@ def guest() -> int:
             native.require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == 0
                            and not info.st_mode & 0o022, "The guest fixture file is unsafe.")
         base = ["systemd-run", "--wait", "--pipe", "--quiet", "--uid=waffle", "--collect",
-                "--property=NoNewPrivileges=yes", "--property=RuntimeMaxSec=610",
+                "--property=NoNewPrivileges=yes", "--property=RuntimeMaxSec=800",
                 "--property=Type=exec", "--property=KillMode=control-group"]
         print("Flatpak guest preparing signed repository", flush=True)
         setup = vm.command([*base, "--unit=waffle-flatpak-setup.service", "/usr/bin/python", "-I",

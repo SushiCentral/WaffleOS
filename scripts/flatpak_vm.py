@@ -181,6 +181,19 @@ def inspect_changes(plan: dict, trust: str, installed: dict) -> list[dict] | Non
     return observations
 
 
+def repairable(plan: dict, trust: str, installed: dict) -> bool:
+    """Recheck both original refs against the snapshot used for planning."""
+    changes = plan["changes"]
+    return (plan["intent"] == request("install") and len(changes) == 2
+            and all(change["action"] == "install" and change["remote"] == REMOTE
+                    and change["from_commit"] is None and not change["permissions_before"]
+                    and change["to_commit"] is not None for change in changes)
+            and inspect_changes(plan, trust, installed) == [
+                {"reference": APP, "effect": "unchanged"},
+                {"reference": RUNTIME, "effect": "applied"},
+            ])
+
+
 def compare(plan: dict, trust: str, installed: dict) -> str | None:
     """Require a uniform result across the whole deployment for success."""
     items = inspect_changes(plan, trust, installed)
@@ -277,10 +290,15 @@ class Adapter:
                 "changes": [changes[k] for k in sorted(changes)]}
 
     def run(self, mode: str, payload: dict) -> dict:
-        require(mode in ("plan", "apply", "verify"), "Invalid operation.")
+        require(mode in ("plan", "repair", "apply", "verify"), "Invalid operation.")
         intent = payload if mode == "plan" else payload["intent"]
         validate(intent)
         installation, trust, installed = self.snapshot()
+        if mode == "repair":
+            # Recheck the original deployment under the same writer lock as
+            # resolution. This operation never accepts libflatpak's ready signal.
+            require(repairable(payload, trust, installed), "Expected the exact incomplete deployment.")
+            mode = "plan"
         if mode == "verify":
             items = inspect_changes(payload, trust, installed)
             return {"result": "observed", "items": items} if items else {"result": "unknown"}

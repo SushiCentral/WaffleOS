@@ -429,7 +429,92 @@ async fn partial_install() -> Result<(), Failure> {
     );
     assert_eq!(client.status(partial.id).await?, partial);
     assert!(UserFlatpak.plan(&intent(Action::Install)).await.is_err());
-    server.close().await.map_err(|_| Failure::Transport)?;
+    assert_eq!(
+        client.prepare_repair("repair", partial.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert!(UserFlatpak.plan_repair(&partial.plan).await.is_err());
     println!("phase: remote-change-refused");
+    change_settings("restore-remote-title")
+        .await
+        .map_err(|_| Failure::Planning)?;
+    let repair = client.prepare_repair("repair", partial.id).await?;
+    assert_eq!(repair.state, State::AwaitingReview);
+    assert_eq!(repair.repair_of, Some(partial.id));
+    assert_eq!(repair.plan.changes.len(), 1);
+    assert_ne!(repair.plan.basis, partial.plan.basis);
+    let mut expected = partial.plan.changes[0].clone();
+    expected.download_bytes = repair.plan.changes[0].download_bytes;
+    assert_eq!(repair.plan.changes[0], expected);
+    assert_eq!(client.prepare_repair("repair", partial.id).await?, repair);
+    assert_eq!(
+        client.execute(repair.id, repair.revision).await,
+        Err(Failure::InvalidState)
+    );
+    client.approve(repair.id, repair.revision).await?;
+    server.close().await.map_err(|_| Failure::Transport)?;
+
+    let server = listen(journal()?)?;
+    let client = &server.client;
+    let fresh = client.status(repair.id).await?;
+    assert_eq!(fresh.revision, repair.revision + 1);
+    assert_eq!(fresh.state, State::AwaitingReview);
+    assert_eq!(fresh.plan, repair.plan);
+    assert_eq!(
+        client.execute(repair.id, repair.revision).await,
+        Err(Failure::Conflict)
+    );
+    assert_eq!(
+        client.execute(fresh.id, fresh.revision).await,
+        Err(Failure::InvalidState)
+    );
+    assert_eq!(read("inventory").await?, before);
+    println!("phase: repair-requires-consent");
+
+    let completed = execute(client, &fresh).await?;
+    assert_eq!(completed.state, State::Succeeded);
+    assert_eq!(client.execute(fresh.id, fresh.revision).await?, completed);
+    let after = read("inventory").await?;
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[RUNTIME], before[RUNTIME]);
+    assert_eq!(Some(&after[APP].0), expected.to_commit.as_ref());
+    assert_eq!(after[APP].1, expected.permissions_after);
+    assert_eq!(client.status(partial.id).await?, partial);
+    assert_eq!(
+        client.prepare("unrelated", intent(Action::Remove)).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(
+        client.prepare_repair("second", partial.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    println!("phase: missing-app-repaired");
+
+    let resolved = client.reconcile(partial.id).await?;
+    assert_eq!(
+        resolved.state,
+        State::Reconciled {
+            effect: Effect::Applied
+        }
+    );
+    server.close().await.map_err(|_| Failure::Transport)?;
+    let server = listen(journal()?)?;
+    assert_eq!(server.client.status(partial.id).await?, resolved);
+    assert_eq!(
+        server.client.prepare_repair("repair", partial.id).await?,
+        completed
+    );
+    assert_eq!(
+        server.client.prepare_repair("late", partial.id).await,
+        Err(Failure::InvalidState)
+    );
+    let next = server
+        .client
+        .prepare("unrelated", intent(Action::Remove))
+        .await?;
+    assert_eq!(next.state, State::AwaitingReview);
+    assert_eq!(next.plan.changes[0].from_commit, expected.to_commit);
+    server.close().await.map_err(|_| Failure::Transport)?;
+    println!("phase: original-install-reconciled");
     Ok(())
 }

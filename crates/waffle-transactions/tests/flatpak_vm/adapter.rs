@@ -107,7 +107,7 @@ async fn invoke<T: DeserializeOwned>(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(matches!(mode, "plan" | "verify" | "inventory"));
+        .kill_on_drop(matches!(mode, "plan" | "repair" | "verify" | "inventory"));
     if std::env::var("WAFFLE_FLATPAK_TRANSACTION_TESTS").as_deref() == Ok("1") {
         command.env("WAFFLE_FLATPAK_TRANSACTION_TESTS", "1");
     }
@@ -150,6 +150,18 @@ impl Backend for UserFlatpak {
             intent.validate().map_err(|_| fault())?;
             match worker("plan", intent).await {
                 Ok(Response::Plan { plan }) => plan.normalize(intent).map_err(|_| fault()),
+                _ => Err(fault()),
+            }
+        })
+    }
+
+    fn plan_repair<'a>(&'a self, parent: &'a Plan) -> Task<'a, waffle_core::Result<Plan>> {
+        Box::pin(async move {
+            if parent.clone().normalize(&parent.intent).as_ref() != Ok(parent) {
+                return Err(fault());
+            }
+            match worker("repair", parent).await {
+                Ok(Response::Plan { plan }) => plan.normalize(&parent.intent).map_err(|_| fault()),
                 _ => Err(fault()),
             }
         })

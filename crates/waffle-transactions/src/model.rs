@@ -280,6 +280,14 @@ fn empty_state<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Resul
 pub struct Record {
     /// Server-generated ID, not a client-supplied path.
     pub id: TransactionId,
+    /// An explicit repair references the original blocked install. Ordinary
+    /// records keep their earlier JSON representation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "parent_id"
+    )]
+    pub repair_of: Option<TransactionId>,
     /// Caller retry key, 1..=128 conservative identifier bytes.
     pub key: String,
     /// Review revision, incremented whenever a plan or restart invalidates consent.
@@ -290,6 +298,12 @@ pub struct Record {
     pub plan: Plan,
     /// Latest phase/outcome.
     pub state: State,
+}
+
+fn parent_id<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<TransactionId>, D::Error> {
+    TransactionId::deserialize(input).map(Some)
 }
 
 impl Record {

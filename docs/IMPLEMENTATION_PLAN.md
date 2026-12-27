@@ -79,8 +79,8 @@ reports failures accurately. This differs from merely installing Waffle itself.
 exercises a private socket, reconnectable progress and libflatpak for a signed
 app and runtime. It checks changed permissions and remote settings, an
 external runtime removal, read-only inspection of interrupted operations,
-failed downloads, verified recovery and quarantine of a partial installation
-across restart. The adapter is limited to the test account. Simultaneous
+failed downloads, quarantine across restart, fresh consent for a missing
+app repair and separate verification of the original installation. The adapter is limited to the test account. Simultaneous
 external writers and real-world permission combinations remain open.
 Production client and daemon writes stay disabled.
 

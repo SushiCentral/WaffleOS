@@ -74,6 +74,11 @@ impl Backend for Mock {
                 .clone())
         })
     }
+    fn plan_repair<'a>(&'a self, parent: &'a Plan) -> Task<'a, waffle_core::Result<Plan>> {
+        assert_eq!(parent, &plan());
+        self.plan(&parent.intent)
+    }
+
     fn apply_with_progress<'a>(
         &'a self,
         approved: &'a Plan,
@@ -88,7 +93,7 @@ impl Backend for Mock {
 
     fn verify<'a>(&'a self, approved: &'a Plan) -> Task<'a, Option<Vec<Observation>>> {
         Box::pin(async move {
-            assert_eq!(approved, &plan());
+            assert_eq!(approved.intent, intent());
             self.verifications.fetch_add(1, Ordering::SeqCst);
             let mut observed: Vec<_> = approved
                 .changes
@@ -104,7 +109,7 @@ impl Backend for Mock {
                     .iter_mut()
                     .for_each(|item| item.effect = Effect::Unchanged),
                 8 => return std::future::pending().await,
-                10 => observed[0].effect = Effect::Unchanged,
+                10 | 16 | 17 => observed[0].effect = Effect::Unchanged,
                 11 => observed.truncate(1),
                 12 => observed.reverse(),
                 13 => observed[0] = observed[1].clone(),
@@ -130,8 +135,8 @@ impl Backend for Mock {
             };
             match self.mode.load(Ordering::SeqCst) {
                 1 => ApplyOutcome::Refused(diagnostic()),
-                2 => ApplyOutcome::Uncertain(diagnostic()),
-                3 => {
+                2 | 16 => ApplyOutcome::Uncertain(diagnostic()),
+                3 | 17 => {
                     let mut changed = plan();
                     changed.basis = "new-state-at-commit".into();
                     ApplyOutcome::Changed(changed)
@@ -896,6 +901,7 @@ fn replay_rejects_skipped_ids_and_parallel_workers() -> Result<()> {
     fn row(id: u64, event: u64, state: State) -> Record {
         Record {
             id: TransactionId(id),
+            repair_of: None,
             key: format!("request-{id}"),
             revision: 1,
             event,
@@ -1061,3 +1067,6 @@ async fn inspection_is_read_only_and_reconciliation_requires_fresh_complete_evid
     assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
     Ok(())
 }
+
+#[path = "repair_tests.rs"]
+mod repairs;

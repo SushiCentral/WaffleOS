@@ -172,20 +172,23 @@ class BoundaryTests(unittest.TestCase):
             "signed_flatpak_lifecycle: BEGIN",
             *(f"phase: {name}" for name in guest.PHASES),
             *(f"Flatpak completed {n} operations, reported 0 bytes, served {b} bytes"
-              for n, b in [(2, 400000), (1, 412345), (1, 0)]),
+              for n, b in [(2, 400000), (1, 412345), (1, 0), (1, 402468)]),
             "Flatpak payload refused by fixture",
             "live progress: event 4, operation 2, bytes 390000",
             "live progress: event 2, operation 1, bytes 10",
             "live progress: event 3, operation 1, bytes 391000",
             "Flatpak payload refused by fixture",
             "live progress: event 4, operation 2, bytes 1686",
+            "live progress: event 6, operation 1, bytes 395678",
             "signed_flatpak_lifecycle: PASS",
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
         ])
         parse = lambda body, code=0: guest.parse_result(SimpleNamespace(stdout=body, returncode=code))
         observations = parse(output)
-        self.assertEqual(observations["operation_counts"], [2, 1, 1])
-        self.assertEqual(observations["live_progress"][-1]["transfer"], "partial_install")
+        self.assertEqual(observations["operation_counts"], [2, 1, 1, 1])
+        self.assertEqual(observations["live_progress"][-2]["transfer"], "partial_install")
+        self.assertEqual(observations["live_progress"][-1]["transfer"], "repair")
+        self.assertEqual(observations["repair"]["applied"], ["app"])
         self.assertTrue(observations["partial_install"]["blocked_after_restart"])
         for text in (output.replace("signed-install", "failed"),
                      output.replace("signed_flatpak_lifecycle: BEGIN", ""),
@@ -198,6 +201,11 @@ class BoundaryTests(unittest.TestCase):
                      output.replace("phase: remote-change-refused", ""),
                      output.replace("phase: partial-inventory-verified", ""),
                      output.replace("phase: partial-install-quarantined", ""),
+                     output.replace("phase: repair-requires-consent", ""),
+                     output.replace("phase: missing-app-repaired", ""),
+                     output.replace("phase: original-install-reconciled", ""),
+                     output.replace("bytes 395678", "bytes 0"),
+                     output.replace("served 402468", "served 0"),
                      output.replace("bytes 391000", "bytes 0"),
                      output.replace("event 4, operation 2, bytes 1686", ""),
                      output.replace("operation 2,", "operation 3,"), output * 2, output + "x" * 65536):
@@ -296,6 +304,27 @@ class RecoveryTests(unittest.TestCase):
         self.assertIsNone(worker.compare(self.plan, self.trust, self.before))
         self.assertEqual(worker.compare(self.plan, self.trust, {}), "unchanged")
         self.assertEqual(worker.compare(self.plan, self.trust, self.after), "applied")
+
+    def test_repair_requires_only_the_approved_runtime_and_unchanged_trust(self):
+        change = {"action": "install", "remote": worker.REMOTE, "from_commit": None,
+                  "permissions_before": []}
+        app = {**change, "reference": worker.APP, "to_commit": self.app[0],
+               "permissions_after": self.app[1]}
+        runtime = {**change, "reference": worker.RUNTIME, "to_commit": self.runtime[0],
+                   "permissions_after": []}
+        plan = {"intent": worker.request("install"), "basis": worker.sha([self.trust, {}]),
+                "changes": [app, runtime]}
+        self.assertTrue(worker.repairable(plan, self.trust, self.before))
+        self.assertFalse(worker.repairable(plan, "changed", self.before))
+        for installed in ({}, self.after, {worker.APP: self.app}, {**self.before, "extra": self.app},
+                          {worker.RUNTIME: ["a" * 64, []]}, {worker.RUNTIME: [self.runtime[0], ["ipc"]]}):
+            self.assertFalse(worker.repairable(plan, self.trust, installed))
+        for modified in ({**plan, "intent": worker.request("update")},
+                         {**plan, "changes": [app]},
+                         {**plan, "changes": [runtime, app]},
+                         {**plan, "changes": [app, {**runtime, "remote": "other"}]},
+                         {**plan, "changes": [{**app, "action": "remove"}, runtime]}):
+            self.assertFalse(worker.repairable(modified, self.trust, self.before))
 
     def test_unexpected_permissions_duplicate_or_empty_review_hide_inspection(self):
         for current in ({**self.after, worker.APP: [self.app[0], ["Context.shared=network"]]},

@@ -38,6 +38,8 @@ The detailed sequence, rationale and completion gates are in
   uses an ordinary test account and a private installation. The test covers a
   runtime dependency, stale consent, changed sandbox permissions, progress
   after reconnecting, a lost journal acknowledgement and partial deployment.
+  A separate repair review can finish the missing app. The original install
+  still needs verification before ordinary requests resume.
   The guest is independent of the production API 2 daemon.
 
 - A VM-only authorized-upgrade prototype passed an offline Arch QEMU test.
@@ -107,8 +109,8 @@ test binaries. The normal Arch package runs the read-only daemon.
    transaction ownership, interruption handling and recovery before enabling
    production mutations.
 4. Extend per-user Flatpak review and reconciliation beyond the fixed test
-   repository. Verify coordination during deployment, design repair for a partial
-   install and cover permission overrides before exposing writable
+   repository. Verify coordination during deployment, handle partial changes
+   beyond an absent app and cover more permission overrides before exposing writable
    operations to production clients.
 5. Design and test a narrow privileged helper, OS authorization and consent binding,
    system-wide transaction coordination and verified install/remove semantics.

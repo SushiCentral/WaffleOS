@@ -51,6 +51,7 @@ adapter must demonstrate that property before registration.
 | `approve(id, revision)` | Record product consent to exactly the displayed revision. It grants no OS authority. |
 | `execute(id, revision)` | Require approval, persist validation, then start a coordinator-owned worker. Repeated execution returns that transaction's status. |
 | `inspect(id)` | Compare each approved ref against the installation and return a read-only report. The transaction remains blocked. |
+| `prepare_repair(key, id)` | Request a new review for the missing application in a blocked install. Only the backend can supply the plan. |
 | `reconcile(id)` | Ask the backend to compare the entire installation with the durable plan. Only a conclusive read can end quarantine. |
 | `cancel(id, revision)` | Cancel while awaiting review, approved or validating. Once execution may have started, refuse cancellation. |
 
@@ -154,8 +155,8 @@ Capacity exhaustion refuses work. Retention and compaction are not implemented.
 
 After restart, pending reviews, approvals and validation require another review
 revision. `Executing` becomes `OutcomeUnknown`. Verified terminal outcomes stay
-terminal and cannot execute again. An unknown outcome blocks new prepare and
-execution work, including a new key. Only a backend implementing read-only
+terminal and cannot execute again. An unknown outcome blocks ordinary prepare and
+execution requests, including retries with a new key. Only a backend implementing read-only
 verification can release this quarantine. It must verify either the entire
 previous state (`Unchanged`) or the entire approved result (`Applied`). A reconciled record
 is terminal. The original transaction cannot execute again. A new request
@@ -167,6 +168,39 @@ This is local state, not a tamper-proof audit trail against its owner or root.
 Durability depends on the filesystem/hardware honoring sync operations. Tests
 cover runtime shutdown and injected write failures, not physical power loss or
 package database recovery.
+
+## Repairing an incomplete install
+
+One narrow exception lets a user finish installing a missing app. The original
+record stays blocked. The client sends its ID and a new retry key. The service
+checks all of the following before offering a separate review.
+
+1. The interrupted plan installed one app and one or more runtimes. Every
+   approved runtime is present with its exact commit and permissions. The app
+   is still absent. Updates, removals and nested repairs are ineligible.
+2. The backend checks the original inventory and repository trust under the
+   same coordination it uses to resolve the new plan. Backends without this
+   capability refuse the request. The fixture checks exactly one runtime.
+3. The new plan contains just the original app with the same origin, commit,
+   action and permissions. The installation state token must change. The
+   download size may differ if earlier transfers filled the cache.
+4. The service stores a new ID and a `repair_of` link. It requires explicit
+   approval. A restart invalidates pending consent. A second request with the
+   same key returns the same record. A competing repair cannot run.
+
+Approval starts no work by itself. Execution repeats the checks and the backend
+compares the exact approved plan at the commit boundary. Any drift ends this
+repair with a refusal. The user can review a fresh request. Cancellation before
+execution also permits another review. If a repair has an uncertain outcome,
+reconcile that repair first. Only a verified unchanged result permits a new
+attempt. A successful repair still leaves the original blocked until a separate
+read verifies the entire deployment, including the previously installed
+runtimes. Ordinary work can then resume. There is no automatic retry or removal.
+
+Ordinary journal records retain their existing encoding. Replay rejects
+missing, changed, self-referential or ineligible parent links and incompatible
+repair plans. Older readers that reject unknown fields cannot read a journal
+after the first repair. Preserve it for a compatible reader.
 
 ## Signed per-user Flatpak guest
 
@@ -213,7 +247,7 @@ the application's large object. The test independently reads the installation
 and verifies that only the runtime is present. That matches neither the empty
 initial state nor the approved two-ref result. Reconciliation refuses to clear
 the block, including after restarting the service and after restoring downloads.
-A retry with the original key returns the uncertain record. A new key fails.
+A retry with the original key returns the uncertain record. A new ordinary request fails.
 
 The client can inspect this blocked record before and after restart. An
 observation names one approved ref and marks it `applied` if the installed
@@ -233,9 +267,13 @@ The guest also exercises two out-of-band settings changes. A per-app override
 removes Wayland access without changing the installed commit. While it is
 active the worker refuses execution, inspection and reconciliation. The
 fixture saves the override outside the installation, checks that it is no
-longer active and verifies the old inventory before continuing. The last
-test changes the title of the configured remote without disabling signature
-verification. This narrow adapter refuses even that configuration drift.
+longer active and verifies the old inventory before continuing. Changing
+the configured remote title blocks inspection, reconciliation and repair even
+with signatures still enabled. The fixture checks the configuration and keyring
+before restoring its original title settings. Only the disposable test performs
+that restoration. It then verifies fresh consent after restart, transfers the
+app, checks the runtime stayed unchanged and reconciles the original install.
+A further restart must preserve both decisions and allow a new review.
 
 ## Validation and next gate
 
@@ -248,5 +286,4 @@ executing record persisted on disk.
 
 Before connecting writable operations to authenticated daemon and client
 APIs, cover non-fixture metadata and permission overrides, coordinate with
-external writers at commit time and design reviewable repair for a blocked
-partial deployment. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+external writers at commit time and handle other partial deployments safely. See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).

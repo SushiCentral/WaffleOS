@@ -139,9 +139,11 @@ not a security boundary against the same user. Other package managers can
 ignore the test lock. Revalidation detects an external removal before
 execution. The test cannot exclude changes after that last check. An app
 download can fail after runtime deployment. In this case the coordinator
-preserves the journal and denies new work even after restart. A manual
-repair workflow remains open. No test worker, signing key or writable endpoint ships in
-the package.
+preserves the journal and blocks ordinary work even after restart. The only
+repair path requires fresh consent to the identical missing app, a verified
+runtime, unchanged trust and separate reconciliation of the original install.
+A client cannot submit a repair plan or a verification result. The package
+omits the test worker, signing key and writable endpoint.
 
 ## Before allowing daemon mutations
 

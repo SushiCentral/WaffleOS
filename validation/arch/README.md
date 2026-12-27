@@ -293,13 +293,15 @@ a private home, XDG directories, installation, repository and transaction
 journal. It never starts a production daemon or launches the test app.
 
 A successful report contains the ordered phases from `client-reconnected`
-through `remote-change-refused`, credential checks for a second user
-and root, and live samples for four transfers. A real permission override and
+through `original-install-reconciled`, credential checks for a second user
+and root, and live samples for five transfers. A real permission override and
 a change to the remote title both prevent verification. The two deliberate HTTP
 refusals have different outcomes. The unchanged update can be reconciled
 after verification. A partial installation keeps new work blocked even
-after restart. The test deliberately leaves this final state inside the
-disposable guest. No recovery action runs on the host.
+after restart. After restoring its own remote settings, the test requires
+a new review for the missing app. It verifies the app and unchanged runtime,
+reconciles the original install and checks both records after a restart.
+No recovery action runs on the host.
 
 The [transaction contract](../../docs/TRANSACTIONS.md) explains the review,
 failure and recovery checks. Host-side Python tests exercise the refusal

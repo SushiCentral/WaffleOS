@@ -176,6 +176,19 @@ impl Client {
         .await
     }
 
+    pub async fn prepare_repair(&self, key: &str, id: TransactionId) -> Result<Record, Failure> {
+        let record = self
+            .call(Command::PrepareRepair {
+                key: key.into(),
+                id,
+            })
+            .await?;
+        if record.repair_of != Some(id) || record.key != key || record.id <= id {
+            return Err(Failure::Transport);
+        }
+        Ok(record)
+    }
+
     pub async fn status(&self, id: TransactionId) -> Result<Record, Failure> {
         self.call(Command::Status { id }).await
     }

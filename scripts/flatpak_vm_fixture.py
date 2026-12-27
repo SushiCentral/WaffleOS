@@ -90,11 +90,29 @@ def change_settings(action: str) -> None:
     elif action == "rename-remote-title":
         _, _, installed = Adapter().snapshot()
         require(set(installed) == {RUNTIME}, "Expected only the disposable runtime.")
+        with (ROOT / "original-config").open("xb") as saved:
+            saved.write(keyfile_bytes(DATA / "repo/config"))
         # Change only a display setting. Signature verification remains enabled.
         run("flatpak", "--user", "remote-modify", "--title=ChangedFixture", REMOTE)
         config = keyfile_bytes(DATA / "repo/config")
         require(b"ChangedFixture" in config and b"gpg-verify=true" in config
                 and b"gpg-verify-summary=true" in config, "Unexpected test remote settings.")
+        with (ROOT / "changed-config-digest").open("x") as saved:
+            saved.write(hashlib.sha256(config).hexdigest())
+    elif action == "restore-remote-title":
+        # This fixture alone restores the exact bytes saved before the test.
+        # Refuse to overwrite an intervening edit, including a key change.
+        target = DATA / "repo/config"
+        saved = ROOT / "original-config"
+        trusted = keyfile_bytes(DATA / f"repo/{REMOTE}.trustedkeys.gpg")
+        original = sha([hashlib.sha256(item).hexdigest() for item in (keyfile_bytes(saved), trusted)])
+        require(keyfile_bytes(ROOT / "trusted-state") == original.encode()
+                and keyfile_bytes(ROOT / "changed-config-digest")
+                == hashlib.sha256(keyfile_bytes(target)).hexdigest().encode(),
+                "Unexpected change since the remote-title test.")
+        saved.replace(target)
+        _, _, installed = Adapter().snapshot()
+        require(set(installed) == {RUNTIME}, "The partial install changed.")
     else:
         require(False, "Unknown fixture settings change.")
 
@@ -119,7 +137,7 @@ def main() -> None:
         print(json.dumps(installed))
         return
     with exclusive():
-        if action in ("add-override", "save-override", "rename-remote-title"):
+        if action in ("add-override", "save-override", "rename-remote-title", "restore-remote-title"):
             change_settings(action)
             print("true")
             return

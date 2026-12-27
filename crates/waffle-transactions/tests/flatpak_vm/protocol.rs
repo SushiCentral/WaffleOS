@@ -21,6 +21,7 @@ pub(super) struct Request {
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
     Prepare { key: String, intent: Intent },
+    PrepareRepair { key: String, id: TransactionId },
     Approve { id: TransactionId, revision: u64 },
     Execute { id: TransactionId, revision: u64 },
     Cancel { id: TransactionId, revision: u64 },
@@ -108,6 +109,7 @@ pub(super) async fn dispatch(
     }
     let result = match request.command {
         Command::Prepare { key, intent } => service.prepare(&key, intent).await,
+        Command::PrepareRepair { key, id } => service.prepare_repair(&key, id).await,
         Command::Approve { id, revision } => service.approve(id, revision),
         Command::Execute { id, revision } => service.execute(id, revision),
         Command::Status { id } => service.status(id),

@@ -6,6 +6,7 @@
 pub mod journal;
 pub mod model;
 mod progress;
+mod repair;
 pub use progress::{Progress, Reporter};
 
 use std::{
@@ -70,6 +71,18 @@ pub enum ApplyOutcome {
 pub trait Backend: Send + Sync + 'static {
     /// Read-only complete resolution, including installation/configuration state.
     fn plan<'a>(&'a self, intent: &'a Intent) -> Task<'a, waffle_core::Result<Plan>>;
+    /// Re-resolve the missing app against the exact partially deployed parent.
+    /// Check original trust, unchanged inventory and every already deployed
+    /// dependency under the same coordination used to compute the new basis.
+    /// Other backends must decline until they support this check.
+    fn plan_repair<'a>(&'a self, _parent: &'a Plan) -> Task<'a, waffle_core::Result<Plan>> {
+        Box::pin(async {
+            Err(WaffleError::new(
+                ErrorCode::UnsupportedOperation,
+                "Repair unavailable.",
+            ))
+        })
+    }
     /// Independently validate identities/scope, acquire backend coordination, then
     /// re-resolve and compare the complete approved plan at the commit boundary.
     /// If it differs, return Changed before making *any* change. Never translate
@@ -96,6 +109,8 @@ pub trait Backend: Send + Sync + 'static {
     }
 }
 
+const MAX_TRANSACTIONS: usize = 256;
+
 struct Store {
     journal: Box<dyn Journal>,
     records: BTreeMap<TransactionId, Record>,
@@ -104,6 +119,24 @@ struct Store {
 }
 
 impl Store {
+    fn create(
+        &mut self,
+        key: &str,
+        plan: Plan,
+        repair_of: Option<TransactionId>,
+    ) -> Result<Record> {
+        let id = TransactionId(self.records.len() as u64 + 1);
+        self.save(Record {
+            id,
+            repair_of,
+            key: key.into(),
+            revision: 1,
+            event: 1,
+            plan,
+            state: State::AwaitingReview,
+        })
+    }
+
     fn save(&mut self, record: Record) -> Result<Record> {
         if self.poisoned {
             return Err(Error::Storage);
@@ -189,7 +222,7 @@ impl Coordinator {
                 return same_intent(record, &intent);
             }
             require_reconciled(&store)?;
-            if store.records.len() >= 256 {
+            if store.records.len() >= MAX_TRANSACTIONS {
                 return Err(Error::Capacity);
             }
             self.gate.try_acquire().map_err(|_| Error::Busy)?
@@ -199,23 +232,7 @@ impl Coordinator {
             .map_err(|_| Error::Planning)?
             .map_err(|_| Error::Planning)?
             .normalize(&intent)?;
-        let mut store = self.store()?;
-        let id = TransactionId(
-            store
-                .records
-                .keys()
-                .next_back()
-                .map_or(Some(1), |id| id.0.checked_add(1))
-                .ok_or(Error::Capacity)?,
-        );
-        store.save(Record {
-            id,
-            key: key.into(),
-            revision: 1,
-            event: 1,
-            plan,
-            state: State::AwaitingReview,
-        })
+        self.store()?.create(key, plan, None)
     }
 
     /// Read a durable phase/outcome after reconnecting. A storage fault fails
@@ -276,6 +293,9 @@ impl Coordinator {
             State::OutcomeUnknown { .. } => {}
             _ => return Err(Error::InvalidState),
         }
+        if repair::has_pending(&self.store()?.records, id) {
+            return Err(Error::ReconciliationRequired);
+        }
         let observations = self.observations(&record.plan).await?;
         let effect = observations
             .first()
@@ -335,7 +355,7 @@ impl Coordinator {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Busy)?;
-        require_reconciled(&store)?;
+        repair::allow_execution(&store, &record)?;
         record.state = State::Validating;
         record.event = record.event.checked_add(1).ok_or(Error::Capacity)?;
         let record = store.save(record)?;
@@ -357,17 +377,17 @@ impl Coordinator {
 
     async fn run(&self, id: TransactionId, revision: u64) -> Result<()> {
         let original = self.status(id)?;
-        let fresh = tokio::time::timeout(
-            self.planning_timeout,
-            self.backend.plan(&original.plan.intent),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            Err(WaffleError::new(
-                ErrorCode::Timeout,
-                "Read-only planning timed out.",
-            ))
-        });
+        let fresh = if let Some(parent) = original.repair_of {
+            self.resolve_repair(&self.status(parent)?).await
+        } else {
+            tokio::time::timeout(
+                self.planning_timeout,
+                self.backend.plan(&original.plan.intent),
+            )
+            .await
+            .map_err(|_| Error::Planning)
+            .and_then(|result| result.map_err(|_| Error::Planning))
+        };
         let reporter = {
             let mut store = self.store()?;
             let mut record = selected(&store, id, revision)?;
@@ -377,6 +397,10 @@ impl Coordinator {
             match fresh {
                 Ok(plan) => match plan.normalize(&record.plan.intent) {
                     Ok(plan) if plan == record.plan => record.state = State::Executing,
+                    Ok(_) if original.repair_of.is_some() => {
+                        record.state =
+                            refused("The repair changed. Review the blocked install again.");
+                    }
                     Ok(plan) => {
                         review_again(&mut record, plan)?;
                     }
@@ -414,6 +438,9 @@ impl Coordinator {
             ApplyOutcome::Uncertain(error) => State::OutcomeUnknown {
                 error: safe_error(error),
             },
+            ApplyOutcome::Changed(_) if original.repair_of.is_some() => {
+                refused("The repair changed at execution. Review the blocked install again.")
+            }
             ApplyOutcome::Changed(plan) => match plan.normalize(&record.plan.intent) {
                 Ok(plan) => {
                     review_again(&mut record, plan)?;
@@ -459,8 +486,9 @@ fn validate_entry(records: &BTreeMap<TransactionId, Record>, next: &Record) -> R
     next.validate()?;
     let previous = records.get(&next.id);
     validate_transition(previous, next)?;
+    repair::validate_link(records, next)?;
     if previous.is_none() {
-        if records.len() >= 256 {
+        if records.len() >= MAX_TRANSACTIONS {
             return Err(Error::Capacity);
         }
         if next.id.0 != records.len() as u64 + 1
@@ -469,7 +497,8 @@ fn validate_entry(records: &BTreeMap<TransactionId, Record>, next: &Record) -> R
             return Err(Error::Storage);
         }
     }
-    if (previous.is_none() || next.state == State::Validating)
+    if next.repair_of.is_none()
+        && (previous.is_none() || next.state == State::Validating)
         && records.values().any(|other| {
             matches!(
                 other.state,
@@ -490,7 +519,9 @@ fn validate_transition(previous: Option<&Record>, next: &Record) -> Result<()> {
             Err(Error::Storage)
         };
     };
-    if previous.key != next.key
+    if previous.repair_of != next.repair_of
+        || (previous.repair_of.is_some() && previous.plan != next.plan)
+        || previous.key != next.key
         || previous.plan.intent != next.plan.intent
         || next.event != previous.event.checked_add(1).ok_or(Error::Storage)?
     {
@@ -499,7 +530,10 @@ fn validate_transition(previous: Option<&Record>, next: &Record) -> Result<()> {
     if next.revision == previous.revision.checked_add(1).ok_or(Error::Storage)? {
         let can_review = match previous.state {
             State::AwaitingReview | State::Approved => next.plan == previous.plan,
-            State::Validating | State::Executing => true,
+            State::Validating => true,
+            // A repair cannot accept a replacement plan at commit time.
+            // A crash after Executing must instead recover as uncertain.
+            State::Executing => previous.repair_of.is_none(),
             _ => false,
         };
         return if can_review && next.state == State::AwaitingReview {
@@ -528,7 +562,7 @@ fn validate_transition(previous: Option<&Record>, next: &Record) -> Result<()> {
     if valid { Ok(()) } else { Err(Error::Storage) }
 }
 fn same_intent(record: &Record, intent: &Intent) -> Result<Record> {
-    if record.plan.intent != *intent {
+    if record.repair_of.is_some() || record.plan.intent != *intent {
         return Err(Error::Conflict);
     }
     Ok(record.clone())
