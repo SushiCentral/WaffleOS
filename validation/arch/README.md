@@ -360,9 +360,11 @@ isolated QEMU boot. Never install these test policies on another machine.
 docker run --init --pids-limit=620 --name waffle-arch-polkit --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=2g --cpus=1 waffle-arch-system:local python scripts/validate_system.py --polkit-upgrade
 ```
 
-The fixture expects three decisions in order. Another user is denied. A
-pre-cancelled authorization check returns cancellation. The test account
-then reviews and applies one signed synthetic upgrade. A second connection
+The fixture expects four decisions in order. Another user is denied. A
+pre-cancelled authorization check returns cancellation. A process-scoped
+test agent dismisses an active challenge from the polkit authority and
+unregisters. The test account then reviews and applies one signed synthetic
+upgrade under a noninteractive fixture rule. A second connection
 from the same account cannot redeem or cancel its review. Changed approvals,
 lost callers, a changed signed repository and malformed calls must leave
 the installation and journal intact. The test reports its observations in

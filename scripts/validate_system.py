@@ -639,7 +639,7 @@ def outer(
     if polkit_upgrade:
         import validate_polkit_guest
         validate_polkit_guest.stage(rootfs)
-        test_scripts.extend(["validate_polkit_guest.py", "polkit_vm_review.py"])
+        test_scripts.extend(["validate_polkit_guest.py", "polkit_vm_review.py", "polkit_vm_dismiss.py"])
     for name in test_scripts:
         shutil.copyfile(ROOT / "scripts" / name, tests / name)
     if flatpak_transactions:

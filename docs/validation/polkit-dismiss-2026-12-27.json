@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "subject": "system-bus-unique-name",
+    "decisions": [
+      "denied",
+      "cancelled",
+      "dismissed",
+      "allowed"
+    ],
+    "denial_and_cancellation_unchanged": true,
+    "refusals": [
+      "root",
+      "other-user",
+      "same-uid-other-connection",
+      "duplicate",
+      "wrong-signature",
+      "unknown-method",
+      "altered-plan",
+      "signed-repository-change",
+      "cancelled",
+      "replay"
+    ],
+    "disconnect": "discarded",
+    "commits": 1,
+    "package": "waffle-upgrade-fixture",
+    "installed": "2.0-1",
+    "journal": "committed",
+    "challenge": "process-scoped-agent-dismissed",
+    "interactive_authentication": false,
+    "credentials_requested": false
+  },
+  "guest_memory_mib": 768,
+  "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+  "source_note": "Tree 864da757943b9c1b5885eac620f7a52b24a8bf11. Offline systemd guest with real polkit and an ordinary user's process-scoped dismissal-only agent. No PAM conversation, entered credentials or package-shipped policy."
+}

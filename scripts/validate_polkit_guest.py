@@ -63,8 +63,12 @@ FILES = {
     if (subject.user === "waffle" &&
         action.lookup("package") === "waffle-upgrade-fixture" &&
         action.lookup("version") === "2.0-1" &&
-        /^[0-9a-f]{{64}}$/.test(action.lookup("plan-digest")))
-        return polkit.Result.YES;
+        /^[0-9a-f]{{64}}$/.test(action.lookup("plan-digest"))) {{
+        if (action.lookup("review-mode") === "dismiss")
+            return polkit.Result.AUTH_SELF;
+        if (action.lookup("review-mode") === "noninteractive")
+            return polkit.Result.YES;
+    }}
     return polkit.Result.NO;
 }});
 """,
@@ -106,6 +110,11 @@ def query_bus(bus, method, kind, values, reply):
                          10000, None).unpack()[0]
 
 
+def authorization_granted(result) -> bool:
+    return (result.get_is_authorized() and not result.get_is_challenge()
+            and not result.get_dismissed())
+
+
 class Service:
     """Single dispatcher. Neither the sender nor an approval bit is a method argument."""
 
@@ -117,6 +126,7 @@ class Service:
         self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         self.authority = Polkit.Authority.get_sync(None)
         self.cancel_next_check = False  # Driven solely by the guest test controller.
+        self.challenge_next_check = False
         self.disconnected = threading.Event()
         node = Gio.DBusNodeInfo.new_for_xml(METHODS)
         self.registration = self.bus.register_object(OBJECT, node.interfaces[0], self.dispatch)
@@ -152,13 +162,18 @@ class Service:
         details.insert("package", self.fixture.PACKAGE)
         details.insert("version", "2.0-1")
         details.insert("plan-digest", sha256(review.plan.encode("ascii")).hexdigest())
+        challenge = self.challenge_next_check
+        self.challenge_next_check = False
+        details.insert("review-mode", "dismiss" if challenge else "noninteractive")
+        flags = (Polkit.CheckAuthorizationFlags.ALLOW_USER_INTERACTION if challenge
+                 else Polkit.CheckAuthorizationFlags.NONE)
         cancel = Gio.Cancellable.new()
         if self.cancel_next_check:
             self.cancel_next_check = False
             cancel.cancel()
         try:
             result = self.authority.check_authorization_sync(
-                subject, ACTION, details, Polkit.CheckAuthorizationFlags.NONE, cancel)
+                subject, ACTION, details, flags, cancel)
         except GLib.Error as error:
             if cancel.is_cancelled() and error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.CANCELLED):
                 self.decisions.append((review.uid, "cancelled"))
@@ -166,7 +181,13 @@ class Service:
             raise Refusal("Unavailable") from None
         if cancel.is_cancelled():
             raise Refusal("Unavailable")
-        allowed = result.get_is_authorized() and not result.get_is_challenge()
+        if challenge:
+            # Even a policy error returning YES on this test must not commit.
+            if not result.get_is_authorized() and result.get_dismissed():
+                self.decisions.append((review.uid, "dismissed"))
+                raise Refusal("Cancelled")
+            raise Refusal("Unavailable")
+        allowed = authorization_granted(result)
         self.decisions.append((review.uid, "allowed" if allowed else "denied"))
         return allowed
 
@@ -256,6 +277,10 @@ def client(case):
             call(bus, "Apply", "(ss)", args, refusal=ERROR + "Denied")
         elif case == "cancel-check":
             call(bus, "Apply", "(ss)", args, refusal=ERROR + "Cancelled")
+        elif case == "dismiss":
+            from polkit_vm_dismiss import dismiss
+            dismiss(sys.modules[__name__],
+                    lambda: call(bus, "Apply", "(ss)", args, refusal=ERROR + "Cancelled"))
         elif case == "drift":
             print("prepared", flush=True)
             if sys.stdin.readline(16) != "continue\n":
@@ -311,7 +336,8 @@ def exercise(service, fixture, packages):
         if result.returncode or result.stdout or result.stderr:
             # Do not forward subprocess text, submitted approvals or bus identifiers.
             reasons = {"Caller", "Stale", "Denied", "Cancelled", "Unavailable", "Unknown",
-                       "Busy", "Expired", "Commit", "transport", "unexpected-success", "client"}
+                       "Busy", "Expired", "Commit", "transport", "unexpected-success", "client",
+                       "Markers", "Registration", "Prompt", "Unregister"}
             reason = result.stderr.decode("ascii", "replace").strip()
             reason = reason if reason in reasons else "client"
             raise fixture.ValidationError(f"Polkit case {case} failed ({reason}).")
@@ -332,8 +358,12 @@ def exercise(service, fixture, packages):
     attempt("cancel-check")
     fixture.require(service.decisions == [(10002, "denied"), (10001, "cancelled")],
                     "Missing denial or cancelled authority request.")
+    service.challenge_next_check = True
+    attempt("dismiss")
+    expected = [(10002, "denied"), (10001, "cancelled"), (10001, "dismissed")]
+    fixture.require(service.decisions == expected, "No dismissed authorization challenge was observed.")
     attempt("approve")
-    fixture.require(service.decisions == [(10002, "denied"), (10001, "cancelled"), (10001, "allowed")]
+    fixture.require(service.decisions == expected + [(10001, "allowed")]
                     and service.commits == 1 and fixture.package_query() == "2.0-1"
                     and fixture.PACKAGE_FILE.read_bytes() == b"new authorized upgrade payload\n",
                     "Authorized transaction was not committed exactly once.")
@@ -350,7 +380,9 @@ def exercise(service, fixture, packages):
         "package": fixture.PACKAGE,
         "installed": "2.0-1",
         "journal": "committed",
+        "challenge": "process-scoped-agent-dismissed",
         "interactive_authentication": False,
+        "credentials_requested": False,
     }
 
 

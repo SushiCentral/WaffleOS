@@ -80,6 +80,13 @@ disconnection, duplicate reviews, same-UID token reuse from another connection,
 malformed calls, plan tampering, a changed signed repository and replay.
 No desktop authentication dialog ran.
 
+The [follow-up guest](validation/polkit-dismiss-2026-12-27.json) also
+registered a cancellation-only agent scoped to the requesting process.
+Polkit started the challenge and reported its dismissal. The agent neither
+requested credentials nor performed authentication. Package and journal
+snapshots stayed unchanged, the old approval failed on replay and a new
+request committed exactly once under the separate fixture rule.
+
 ## Signed user Flatpak guest — 26 December 2026
 
 The [guest report](validation/flatpak-transactions-http-2026-12-26.json)

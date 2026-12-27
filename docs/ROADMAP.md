@@ -45,10 +45,11 @@ The detailed sequence, rationale and completion gates are in
   still needs verification before ordinary requests resume.
   The guest is independent of the production API 2 daemon.
 
-- The [polkit guest](validation/polkit-upgrade-2026-12-27.json) binds a
+- The [polkit guest](validation/polkit-dismiss-2026-12-27.json) binds a
   one-time plan review to the sending D-Bus connection and its UNIX user.
-  The test verified denial, early cancellation, signed repository drift,
-  one allowed commit and replay refusal. Interactive prompts remain open.
+  The test verified denial, early cancellation, dismissal of a live challenge,
+  signed repository drift, one allowed commit and replay refusal. A desktop
+  prompt and actual credential validation remain open.
 - A VM-only authorized-upgrade prototype passed an offline Arch QEMU test.
   It verifies package and database signatures, scoped sudo, stale approvals and changed digests, external
   lock preservation, and recovery refusal after an interrupted commit.

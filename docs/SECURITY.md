@@ -124,8 +124,16 @@ It rechecks the owner and the plan before and after authorization. The signed
 helper validates the plan again under the package lock.
 
 The disposable rule grants a fixed synthetic upgrade to one guest identity.
-The fixture checks early cancellation with a pre-cancelled GLib request.
-It does not test PAM, desktop authentication, cancellation of an in-flight
+The fixture checks both early GLib cancellation and dismissal after polkit
+starts a challenge. For that single case the guest service requests an
+interactive decision and the client registers a process-scoped
+[authentication agent](https://polkit.pages.freedesktop.org/polkit/eggdbus-interface-org.freedesktop.PolicyKit1.AuthenticationAgent.html).
+The agent accepts only the known authority, action and test identity, then
+returns cancellation. It has no authentication or credential handler.
+A valid [authority result](https://polkit.pages.freedesktop.org/polkit/eggdbus-interface-org.freedesktop.PolicyKit1.Authority.html)
+must record the dismissal. Even an unexpected grant fails that case.
+
+The test does not cover PAM, desktop authentication, cancellation of an in-flight
 commit, concurrent service dispatch or production policy. A deployable
 service needs independent review of those boundaries. No rule, action or
 writable service is installed by Waffle Foundation.

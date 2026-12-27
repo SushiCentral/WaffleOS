@@ -8,6 +8,8 @@ from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import validate_polkit_guest as guest
+import polkit_vm_dismiss as agent
+from types import SimpleNamespace
 import validate_system as vm
 
 
@@ -54,6 +56,47 @@ class PolkitSafetyTests(unittest.TestCase):
                  for m in root.findall("interface/method")}
         self.assertEqual(names, {"Prepare": [], "Apply": [("review", "s"), ("plan", "s")],
                                  "Cancel": [("review", "s")]})
+
+    def test_dismissal_does_not_grant_authorization_even_with_conflicting_flags(self):
+        for allowed in (False, True):
+            for challenge in (False, True):
+                for dismissed in (False, True):
+                    result = SimpleNamespace(get_is_authorized=lambda: allowed, get_is_challenge=lambda: challenge,
+                                             get_dismissed=lambda: dismissed)
+                    self.assertEqual(guest.authorization_granted(result),
+                                     allowed and not (challenge or dismissed))
+
+    def test_dismissing_agent_accepts_one_known_prompt_from_the_authority(self):
+        args = [guest.ACTION, "message", "", {}, "nonce", [("unix-user", {"uid": 10001})]]
+        envelope = [":1.23", ":1.23", agent.OBJECT, agent.AGENT, "BeginAuthentication", args]
+        self.assertTrue(agent.valid_prompt(*envelope))
+        for i, value in enumerate(["", ":1.24", "/", guest.INTERFACE, "Other", ()]):
+            with self.subTest(index=i):
+                message = list(envelope)
+                message[i] = value
+                self.assertFalse(agent.valid_prompt(*message))
+        for i, value in [(0, guest.ACTION + ".other"), (4, ""), (4, "x" * 4097),
+                         (5, []), (5, [("unix-user", {"uid": 0})]),
+                         (5, [*args[-1], ("unix-user", {"uid": 10002})])]:
+            with self.subTest(index=i):
+                prompt = list(args)
+                prompt[i] = value
+                self.assertFalse(agent.valid_prompt(*envelope[:-1], prompt))
+
+    def test_dismissing_agent_has_no_response_or_authentication_method(self):
+        interface, = ElementTree.fromstring(agent.INTERFACE)
+        self.assertEqual(interface.get("name"), agent.AGENT)
+        self.assertEqual({m.get("name"): [a.get("type") for a in m] for m in interface}, {
+            "BeginAuthentication": ["s", "s", "s", "a{ss}", "s", "a(sa{sv})"],
+            "CancelAuthentication": ["s"]})
+
+    def test_dismissing_agent_refuses_host_and_root_before_access_to_gi(self):
+        for uid, markers in [(0, guest.MARKERS), (10002, guest.MARKERS), (10001, guest.MARKERS - {"waffle.polkit-test=1"})]:
+            with patch.object(agent.os, "getuid", return_value=uid, create=True), \
+                    patch.object(agent.os, "geteuid", return_value=uid, create=True), \
+                    patch.object(Path, "read_text", return_value=" ".join(markers)):
+                with self.assertRaisesRegex(RuntimeError, "Markers"):
+                    agent.dismiss(guest, lambda: self.fail("Unmarked client started"))
 
     def test_one_test_action_denies_implicit_access_and_ownership_is_root_only(self):
         policy, = [data for filename, data in guest.FILES.items() if filename.endswith(".policy")]

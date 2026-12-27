@@ -97,6 +97,12 @@ a real backend before the system accepts privileged requests.
 **Done when:** authorized work succeeds, denied/cancelled authentication prevents
 changes, and forged/malformed requests fail closed in native tests.
 
+The [offline authorization test](validation/polkit-dismiss-2026-12-27.json)
+now covers caller identity, denied requests, early cancellation, dismissal
+of an active challenge, stale reviews and one signed fixture commit. The
+agent only dismisses prompts. A production rule, a real desktop agent,
+concurrent service behavior and recovery remain separate work.
+
 ## 6. Pacman transactions
 
 **Build:** install/remove/full upgrade using supported pacman/libalpm behavior,
