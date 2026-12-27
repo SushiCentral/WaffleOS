@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -28,6 +29,7 @@ ROOT_DIR = BASE / "root"
 DBPATH = BASE / "db"
 CACHEDIR = BASE / "cache"
 GPGDIR = BASE / "gnupg"
+SIGNER = Path("/run/waffle-upgrade-test-signer")
 REPO = BASE / "repo"
 CONFIG = BASE / "pacman.conf"
 JOURNAL = BASE / "apply-journal"
@@ -43,6 +45,7 @@ PACKAGE_DIR = "usr/share/waffle-upgrade-test"
 PACKAGE_FILE = ROOT_DIR / PACKAGE_DIR / "payload.txt"
 MAX_OUTPUT = 1024 * 1024
 STATUS_BUSY = 20
+STATUS_UNAVAILABLE = 21
 STATUS_STALE = 24
 STATUS_RECOVERY_REQUIRED = 25
 STATUS_FAILURE = 23
@@ -81,7 +84,7 @@ def run(
     require(len(result.stdout) <= MAX_OUTPUT, "A guest command exceeded its output bound.")
     require(len(result.stderr) <= 65536, "A guest command exceeded its diagnostic bound.")
     if ok:
-        require(result.returncode == 0, f"Guest command failed: {Path(command[-1]).name}.")
+        require(result.returncode == 0, f"Guest command failed: {Path(args[0]).name} ({result.returncode}).")
     return result
 
 
@@ -160,6 +163,43 @@ def tar_entry(name: str, content: bytes | None, mode: int) -> tarfile.TarInfo:
     return entry
 
 
+def setup_signer() -> None:
+    """Generate an ephemeral test identity. Install only its public key in ALPM."""
+    require_guest()
+    SIGNER.mkdir(mode=0o700)
+    sign = ["/usr/bin/gpg", "--homedir", str(SIGNER), "--batch"]
+    run([*sign, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",
+         "Waffle upgrade fixture <upgrade@example.invalid>", "ed25519", "sign", "1d"])
+    listing = run([*sign, "--with-colons", "--list-keys"]).stdout.decode("ascii")
+    fingerprint, = [row.split(":")[9] for row in listing.splitlines() if row.startswith("fpr:")]
+    require(re.fullmatch(r"[A-F0-9]{40}", fingerprint) is not None, "Invalid fixture signing identity.")
+    public = run([*sign, "--export", fingerprint]).stdout
+    require(bool(public), "Missing public signing identity.")
+    verify = ["/usr/bin/gpg", "--homedir", str(GPGDIR), "--batch", "--no-autostart"]
+    GPGDIR.chmod(0o700)
+    # Pacman checks for pubring.gpg. Select that format before the import,
+    # then verify it actually contains the guest's signing identity.
+    ring = GPGDIR / "pubring.gpg"
+    ring.touch(mode=0o600, exist_ok=False)
+    run([*verify, "--import"], input_bytes=public)
+    require(ring.stat().st_size > 0 and run([*verify, "--export", fingerprint]).stdout == public,
+            "Pacman public keyring differs from the guest signing identity.")
+    run([*verify, "--import-ownertrust"], input_bytes=f"{fingerprint}:6:\n".encode("ascii"))
+    run([*verify, "--check-trustdb"])
+    for item in GPGDIR.iterdir():
+        if item.is_file():
+            item.chmod(0o644)
+    GPGDIR.chmod(0o755)
+    require(not list(GPGDIR.glob("private-keys-v1.d/*.key")), "ALPM keyring contains a private key.")
+
+
+def sign_bytes(contents: bytes) -> bytes:
+    signature = run(["/usr/bin/gpg", "--homedir", str(SIGNER), "--batch", "--detach-sign",
+                     "--output", "-"], input_bytes=contents).stdout
+    require(0 < len(signature) <= 4096, "Missing or oversized guest signature.")
+    return signature
+
+
 def build_package(version: str, payload: bytes) -> tuple[Path, bytes, str, int]:
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as archive:
@@ -173,6 +213,9 @@ def build_package(version: str, payload: bytes) -> tuple[Path, bytes, str, int]:
     archive_path = REPO / f"{PACKAGE}-{version}-any.pkg.tar.zst"
     archive_path.write_bytes(compressed.stdout)
     archive_path.chmod(0o644)
+    signature = Path(f"{archive_path}.sig")
+    signature.write_bytes(sign_bytes(compressed.stdout))
+    signature.chmod(0o644)
     digest = hashlib.sha256(compressed.stdout).hexdigest()
     return archive_path, compressed.stdout, digest, len(payload)
 
@@ -187,6 +230,7 @@ def database_desc(version: str, archive: Path, package_bytes: bytes, digest: str
         ("CSIZE", str(len(package_bytes))),
         ("ISIZE", str(installed_size)),
         ("SHA256SUM", digest),
+        ("PGPSIG", base64.b64encode(Path(f"{archive}.sig").read_bytes()).decode("ascii")),
         ("URL", "https://fixture.invalid"),
         ("ARCH", "any"),
         ("BUILDDATE", "1730000000"),
@@ -209,10 +253,14 @@ def write_repo_database(version: str, archive: Path, package_bytes: bytes, diges
         entry.mtime = 1730000000
         database.addfile(entry, io.BytesIO(contents))
     encoded = database_bytes.getvalue()
+    signed = sign_bytes(encoded)
     for directory in (REPO, DBPATH / "sync"):
         target = directory / f"{REPOSITORY}.db"
         target.write_bytes(encoded)
         target.chmod(0o644)
+        signature = Path(f"{target}.sig")
+        signature.write_bytes(signed)
+        signature.chmod(0o644)
 
 
 def write_config() -> None:
@@ -226,11 +274,11 @@ def write_config() -> None:
                 f"CacheDir = {CACHEDIR}",
                 "LogFile = /dev/null",
                 "Architecture = any",
-                "SigLevel = Never",
-                "LocalFileSigLevel = Never",
+                "SigLevel = Required TrustedOnly",
+                "LocalFileSigLevel = Required TrustedOnly",
                 "",
                 f"[{REPOSITORY}]",
-                "SigLevel = Never",
+                "SigLevel = Required TrustedOnly",
                 f"Server = file://{REPO}",
                 "",
             ]
@@ -247,6 +295,7 @@ def create_fixture() -> dict[str, tuple[Path, bytes, str, int]]:
         directory.mkdir(mode=0o755)
     (DBPATH / "local").mkdir(mode=0o755)
     (DBPATH / "sync").mkdir(mode=0o755)
+    setup_signer()
     payloads = {
         "1.0-1": b"old authorized upgrade payload\n",
         "2.0-1": b"new authorized upgrade payload\n",
@@ -262,6 +311,9 @@ def create_fixture() -> dict[str, tuple[Path, bytes, str, int]]:
         cached = CACHEDIR / archive_path.name
         cached.write_bytes(package_bytes)
         cached.chmod(0o644)
+        signature = Path(f"{cached}.sig")
+        signature.write_bytes(Path(f"{archive_path}.sig").read_bytes())
+        signature.chmod(0o644)
     write_config()
     seed_archive = packages["1.0-1"][0]
     seed = run(["/usr/bin/pacman", "--config", str(CONFIG), "-U", "--noconfirm", str(seed_archive)], timeout=120)
@@ -832,6 +884,41 @@ def run_vm_cli_interruption(
             process.stderr.close()
 
 
+def verify_signature_refusals(helper: Path, approved: bytes, package: Path, other: Path) -> dict:
+    """All test changes are to the disposable guest's own generated signatures."""
+    package_sig = CACHEDIR / f"{package.name}.sig"
+    database_sig = DBPATH / "sync" / f"{REPOSITORY}.db.sig"
+    wrong = Path(f"{other}.sig").read_bytes()
+    for path in (package_sig, database_sig):
+        original = path.read_bytes()
+        require(wrong != original, "Signature fixture did not change.")
+        try:
+            path.write_bytes(wrong)
+            before = snapshot((ROOT_DIR, DBPATH, CACHEDIR, REPO))
+            rejected = apply_with_progress(helper, approved)
+            require(rejected.returncode in (STATUS_UNAVAILABLE, STATUS_FAILURE)
+                    and not rejected.stdout and not JOURNAL.exists() and not LOCK.exists()
+                    and before == snapshot((ROOT_DIR, DBPATH, CACHEDIR, REPO)),
+                    "A mismatched signature was accepted or changed package state.")
+            if path == database_sig:
+                preview = run([str(helper), "--preview-approved"], user="waffle", ok=False)
+                require(preview.returncode != 0 and not preview.stdout,
+                        "An invalid database signature yielded an approved preview.")
+            path.unlink()
+            before = snapshot((ROOT_DIR, DBPATH, CACHEDIR, REPO))
+            rejected = apply_with_progress(helper, approved)
+            require(rejected.returncode in (STATUS_UNAVAILABLE, STATUS_FAILURE)
+                    and not rejected.stdout and not JOURNAL.exists() and not LOCK.exists()
+                    and before == snapshot((ROOT_DIR, DBPATH, CACHEDIR, REPO)),
+                    "Missing signature did not prevent execution.")
+        finally:
+            path.write_bytes(original)
+            path.chmod(0o644)
+    require(package_query() == "1.0-1", "Signature refusal changed the installed version.")
+    return {"database": "required", "package": "required", "missing_and_mismatched_refused": True,
+            "before_journal_and_progress": True}
+
+
 def guest(helper_arg: Path) -> dict:
     require_guest()
     user = require_fixture_user()
@@ -878,6 +965,7 @@ def guest(helper_arg: Path) -> dict:
         observations["nonroot_apply_denied"] = "passed"
         observations["other_user_sudo_denied"] = "passed"
         observations["other_user_progress_sudo_denied"] = "passed"
+        observations["signatures"] = verify_signature_refusals(helper, approved_v2, version2[0], version3[0])
 
         wrong_digest_lines = approved_v2.decode("ascii").splitlines()
         digest_row = next(line for line in wrong_digest_lines if line.startswith(f"sha256\t{PACKAGE}\t"))

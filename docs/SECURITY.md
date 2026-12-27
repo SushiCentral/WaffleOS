@@ -100,6 +100,18 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
   Waffle code uses Apache 2.0. Dependency/component license obligations remain
   separate and must be inventoried before binary/image redistribution.
 
+## Signed synthetic upgrades
+
+The isolated guest creates a new key in a private runtime directory. Its
+separate libalpm keyring contains the public key and a fixture-only trust
+decision. The test root and repository require trusted signatures on
+packages and databases. The VM-only helper requires exact SHA-256 digests
+from the approved plan and checks the cached package's detached signature,
+name and version before journaling. The database carries the package
+signature for libalpm's own commit checks. Signatures authenticate fixture
+content. They do not provide user authorization. The test exercises
+missing or mismatched signatures before any commit progress is emitted.
+
 ## Staged development package
 
 The local recipe installs only into makepkg's temporary package root. It never

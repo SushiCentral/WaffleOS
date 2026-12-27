@@ -334,7 +334,12 @@ upgrade under a dedicated guest root and package database. The installed
 Waffle service and normal development package expose only the read operations.
 The fixture uses a scoped guest sudo rule and preloads its generated archives.
 The guest helper refuses downloads and checks the archives against the
-approved SHA-256 digests. The synthetic repository has no release-signing policy.
+approved SHA-256 digests. The guest generates a short-lived signing identity
+under `/run`, exports only the public part to a new fixture keyring, and signs
+the repository database and each package. It verifies the database, detached
+package signature and package identity before starting a commit. Missing or
+mismatched signatures must leave the installation and journal unchanged.
+This key is disposable and has no authority over Arch or Waffle releases.
 
 Use the [shared guest image](#shared-guest-image) for this test.
 

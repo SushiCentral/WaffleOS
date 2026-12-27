@@ -1253,9 +1253,10 @@ static bool vm_configuration_is_fixed(const struct configuration *config)
 	if(strcmp(repo->name, VM_REPO_NAME) != 0 || repo->servers.count != 1U ||
 		repo->cache_servers.count != 0U ||
 		!(repo->usage & ALPM_DB_USAGE_INSTALL) || !(repo->usage & ALPM_DB_USAGE_UPGRADE) ||
-		(config->default_signature_level & (ALPM_SIG_PACKAGE | ALPM_SIG_DATABASE)) != 0 ||
-		(repo->signature_seen &&
-		 (repo->signature_level & (ALPM_SIG_PACKAGE | ALPM_SIG_DATABASE)) != 0)) {
+		/* Both the package and its metadata must have a trusted signature.
+		 * Exact comparison also rejects optional and unknown-trust flags. */
+		config->default_signature_level != (ALPM_SIG_PACKAGE | ALPM_SIG_DATABASE) ||
+		(repo->signature_seen && repo->signature_level != config->default_signature_level)) {
 		return false;
 	}
 	const char *server = repo->servers.items[0];
@@ -1270,7 +1271,8 @@ static bool vm_configuration_is_fixed(const struct configuration *config)
 	char sync_db[MAX_PATH_FIELD + 64U];
 	char local_version[MAX_PATH_FIELD + 64U];
 	if(!secure_root_directory(VM_ROOT_PATH) || !secure_root_directory(VM_DB_PATH) ||
-		!secure_root_directory(VM_GPG_PATH) || !secure_root_directory(VM_CACHE_PATH) ||
+		!secure_root_directory(VM_GPG_PATH) || !secure_root_tree(VM_GPG_PATH) ||
+		!secure_root_directory(VM_CACHE_PATH) ||
 		!secure_root_directory(VM_REPO_PATH) ||
 		!secure_root_tree(VM_ROOT_PATH) || !secure_root_tree(VM_DB_PATH) ||
 		!secure_root_tree(VM_CACHE_PATH) ||
@@ -1282,7 +1284,8 @@ static bool vm_configuration_is_fixed(const struct configuration *config)
 		!path_join(local_version, sizeof(local_version), VM_DB_PATH,
 			"local/ALPM_DB_VERSION") || !secure_root_file(local_version) ||
 		!path_join(sync_db, sizeof(sync_db), VM_DB_PATH,
-			"sync/waffle-fixture.db") || !secure_root_file(sync_db)) {
+			"sync/waffle-fixture.db") || !secure_root_file(sync_db) ||
+		!secure_root_file(VM_DB_PATH "/sync/waffle-fixture.db.sig")) {
 		return false;
 	}
 	return true;
@@ -1694,6 +1697,23 @@ static bool vm_cache_matches_transaction_packages(alpm_handle_t *handle)
 		bool matches = actual != NULL && strcmp(actual, expected) == 0;
 		free(actual);
 		if(!matches) {
+			return false;
+		}
+		/* Verify the detached signature before creating an in-progress
+		 * journal. libalpm also verifies the signed repository package on
+		 * commit. A digest alone cannot establish a trusted publisher. */
+		char signature[sizeof(path) + 4U];
+		int written = snprintf(signature, sizeof(signature), "%s.sig", path);
+		alpm_pkg_t *local = NULL;
+		if(written < 0 || (size_t)written >= sizeof(signature) ||
+			!secure_root_file(signature) || alpm_pkg_get_base64_sig(package) == NULL ||
+			alpm_pkg_load(handle, path, 1, ALPM_SIG_PACKAGE, &local) != 0 || local == NULL) {
+			return false;
+		}
+		bool same = alpm_pkg_get_name(local) != NULL && alpm_pkg_get_version(local) != NULL &&
+			strcmp(alpm_pkg_get_name(local), alpm_pkg_get_name(package)) == 0 &&
+			strcmp(alpm_pkg_get_version(local), alpm_pkg_get_version(package)) == 0;
+		if(alpm_pkg_free(local) != 0 || !same) {
 			return false;
 		}
 	}

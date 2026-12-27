@@ -443,7 +443,7 @@ def authorized_upgrade_guest() -> int:
         result = command([
             sys.executable, "/opt/waffle-tests/validate_authorized_upgrade_guest.py",
             "--guest", "--helper", "/opt/waffle-tests/waffle-vm-upgrade",
-        ], timeout=400, capture_output=True, text=True, ok=False)
+        ], timeout=820, capture_output=True, text=True, ok=False)
         native.require(len(result.stdout) <= 65536, "The guest fixture report is too large.")
         fixture = json.loads(result.stdout)
         native.require(isinstance(fixture, dict), "The guest fixture report has an invalid shape.")
@@ -452,6 +452,10 @@ def authorized_upgrade_guest() -> int:
             and isinstance(fixture.get("observations"), dict),
             str(fixture.get("error", "The authorized-upgrade guest fixture failed.")),
         )
+        native.require(fixture["observations"].get("signatures") == {
+            "database": "required", "package": "required", "missing_and_mismatched_refused": True,
+            "before_journal_and_progress": True,
+        }, "Missing authorized upgrade signature evidence.")
         report["observations"] = fixture["observations"]
         report["status"] = "passed"
         return 0
@@ -592,7 +596,7 @@ def outer(
         if flatpak_transactions:
             packages.extend(["flatpak", "python-gobject", "gnupg"])
         if use_upgrade_template:
-            packages.extend(["sudo", "zstd"])
+            packages.extend(["sudo", "zstd", "gnupg"])
         command(["pacman", "--config", str(provision_config), "--root", str(rootfs), "--dbpath", str(rootfs / "var/lib/pacman"), "--cachedir", "/var/cache/pacman/pkg", "--gpgdir", "/etc/pacman.d/gnupg", "-Sy", "--noconfirm", *packages], timeout=900)
         command(["chroot", str(rootfs), "systemd-sysusers"])
         (rootfs / "etc/waffle-empty-skel").mkdir()
@@ -672,7 +676,7 @@ def outer(
     )
     unit_path.write_text("[Unit]\nDescription=Disposable Waffle validation\nWants=systemd-logind.service\nAfter=systemd-logind.service\n[Service]\nType=oneshot\n"
                          f"ExecStart=/usr/bin/python -u /opt/waffle-tests/validate_system.py {guest_mode}\n"
-                         f"TimeoutStartSec={960 if flatpak_transactions else 600}\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
+                         f"TimeoutStartSec={960 if flatpak_transactions or authorized_upgrade else 600}\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
     wants = rootfs / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     if not (wants / unit_path.name).exists():
@@ -704,7 +708,7 @@ def outer(
     if flatpak_transactions:
         kernel_args += " waffle.flatpak-test=1"
     with (workspace / "serial.log").open("wb") as log:
-        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "1024", "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=1200 if flatpak_transactions else 900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
+        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "1024", "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=1200 if flatpak_transactions or authorized_upgrade else 900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
     serial = (workspace / "serial.log").read_text(errors="replace")
     records = [line.split(MARKER, 1)[1] for line in serial.splitlines() if MARKER in line]
     native.require(result.returncode == 0 and len(records) == 1, "VM did not complete exactly one validation report; inspect serial.log.")

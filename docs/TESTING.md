@@ -26,6 +26,13 @@ alive. The upgrade refused incompatible clients, waited for an explicit
 restart and paged through 144 installed packages. Both tests used local
 development archives on an ext4 QEMU disk. Neither tested a release image.
 
+The [signed upgrade guest](validation/vm-authorized-upgrade-2026-12-27.json)
+uses a disposable signing identity and a separate public keyring. It rejected
+missing and mismatched package and database signatures before the commit
+journal or progress stream started. It also checked changed approvals, the
+database lock, a stalled reader, interrupted commits and explicit recovery
+status. Only the guest's synthetic repository and package payload were signed.
+
 ## Signed user Flatpak guest — 26 December 2026
 
 The [guest report](validation/flatpak-transactions-http-2026-12-26.json)

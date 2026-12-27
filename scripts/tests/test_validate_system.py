@@ -85,6 +85,23 @@ class SystemRunnerSafetyTests(unittest.TestCase):
                 validation.authorized_upgrade_guest()
             execute.assert_not_called()
 
+    def test_authorized_upgrade_requires_both_signatures_before_journaling(self):
+        signatures = {"database": "required", "package": "required",
+                      "missing_and_mismatched_refused": True, "before_journal_and_progress": True}
+        for evidence, expected in [({}, 1), ({"signatures": {}}, 1),
+                                   ({"signatures": {**signatures, "database": "optional"}}, 1),
+                                   ({"signatures": {**signatures, "before_journal_and_progress": False}}, 1),
+                                   ({"signatures": signatures}, 0)]:
+            result = validation.subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps({"status": "passed", "observations": evidence}), stderr="")
+            with self.subTest(evidence=evidence), patch.object(validation, "require_guest"), patch.object(
+                validation.Path, "read_text", return_value="waffle.upgrade-test=1"
+            ), patch.object(validation, "command", return_value=result), patch.object(
+                validation.subprocess, "run"
+            ) as poweroff, patch("builtins.print"):
+                self.assertEqual(validation.authorized_upgrade_guest(), expected)
+                poweroff.assert_called_once()
+
     def test_backend_cgroup_requires_exact_guest_marker_before_side_effects(self):
         with patch.object(validation, "require_guest"), patch.object(validation.Path, "read_text", return_value="waffle.validation=1 waffle.backend-cgroup=10"), patch.object(validation.subprocess, "run") as execute:
             with self.assertRaisesRegex(validation.native.ValidationError, "Backend-cgroup VM marker"):

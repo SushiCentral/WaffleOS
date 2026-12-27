@@ -126,7 +126,7 @@ def make_fixture(
     locked: bool = False,
     with_sync_db: bool = True,
     invalid_signature: bool = False,
-    siglevel: str = "Never",
+    siglevel: str = "Required DatabaseOptional",
 ) -> Path:
     dbpath = base / "db"
     root = base / "root"
@@ -153,7 +153,7 @@ def make_fixture(
                 "LogFile = /dev/null",
                 "Architecture = any",
                 f"SigLevel = {siglevel}",
-                "LocalFileSigLevel = Never",
+                "LocalFileSigLevel = Required",
                 "",
                 "[fixture]",
                 f"SigLevel = {siglevel}",
