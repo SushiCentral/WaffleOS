@@ -24,6 +24,42 @@ async fn blocked() -> Result<(Arc<Mock>, MemoryJournal, Arc<Coordinator>, Record
 }
 
 #[tokio::test]
+async fn stalled_inventory_or_repair_resolution_cannot_unblock_the_original() -> Result<()> {
+    for stall_inventory in [true, false] {
+        let (backend, journal, service, original) = blocked().await?;
+        drop(service);
+        let mut reopened = Coordinator::open(backend.clone(), Box::new(journal))?;
+        Arc::get_mut(&mut reopened)
+            .ok_or(Error::InvalidState)?
+            .planning_timeout = Duration::from_millis(30);
+        let repair = reopened.prepare_repair("repair", original.id).await?;
+        reopened.approve(&repair.review()?)?;
+        let previous_calls = backend.plans.load(Ordering::SeqCst);
+        if stall_inventory {
+            backend.mode.store(8, Ordering::SeqCst);
+        } else {
+            backend.pause_plan.store(true, Ordering::SeqCst);
+        }
+        reopened.execute(repair.id, repair.revision)?;
+        assert!(matches!(
+            settled(&reopened, repair.id).await?.state,
+            State::Refused { .. }
+        ));
+        assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            backend.plans.load(Ordering::SeqCst),
+            previous_calls + usize::from(!stall_inventory)
+        );
+        assert_eq!(reopened.status(original.id)?, original);
+        assert_eq!(
+            reopened.prepare("ordinary", intent()).await,
+            Err(Error::ReconciliationRequired)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn repairing_needs_separate_consent_and_reconciliation() -> Result<()> {
     let (backend, journal, service, original) = blocked().await?;
     let repair = service.prepare_repair("repair", original.id).await?;

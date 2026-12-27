@@ -154,7 +154,7 @@ def lifecycle(command: list[str], *, probe_accounts: bool) -> tuple[subprocess.C
     """Report allowlisted progress only. Never echo raw diagnostics or secrets."""
     # A 512 MiB TCG guest can take over 13 minutes to execute all 20
     # phases, including the deliberately interrupted and repaired installs.
-    deadline = time.monotonic() + 1220
+    deadline = time.monotonic() + 1520
     peers = {}
     capture = bytearray()
     announced = set()
@@ -200,7 +200,7 @@ def guest() -> int:
             native.require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == 0
                            and not info.st_mode & 0o022, "The guest fixture file is unsafe.")
         base = ["systemd-run", "--wait", "--pipe", "--quiet", "--uid=waffle", "--collect",
-                "--property=NoNewPrivileges=yes", "--property=RuntimeMaxSec=1200",
+                "--property=NoNewPrivileges=yes", "--property=RuntimeMaxSec=1500",
                 "--property=Type=exec", "--property=KillMode=control-group"]
         print("Flatpak guest preparing signed repository", flush=True)
         setup = vm.command([*base, "--unit=waffle-flatpak-setup.service", "/usr/bin/python", "-I",

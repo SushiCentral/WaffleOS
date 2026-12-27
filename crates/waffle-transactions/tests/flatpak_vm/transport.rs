@@ -26,7 +26,8 @@ use waffle_transactions::{
 };
 
 const MAX_REPLY: usize = 128 * 1024;
-const DEADLINE: Duration = Duration::from_secs(40);
+// Repair can require separate inventory and resolution reads of up to 30s each.
+const DEADLINE: Duration = Duration::from_secs(70);
 
 fn owner() -> io::Result<u32> {
     let uid = geteuid();

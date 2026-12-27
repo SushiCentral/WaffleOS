@@ -115,7 +115,10 @@ pub(super) fn allow_execution(store: &Store, record: &Record) -> Result<()> {
 }
 
 impl Coordinator {
-    async fn missing_app_plan(&self, parent: &Record) -> Result<Plan> {
+    pub(super) async fn resolve_repair(&self, parent: &Record) -> Result<Plan> {
+        // Two independent reads, both bounded. A slow inventory probe must
+        // not consume the resolver's time budget. The backend still checks
+        // the parent under its own lock at resolution and again on apply.
         let observed = self.observations(&parent.plan).await?;
         if !matches!(
             observed.first(),
@@ -130,22 +133,18 @@ impl Coordinator {
         {
             return Err(Error::ReconciliationRequired);
         }
-        let candidate = self
-            .backend
-            .plan_repair(&parent.plan)
-            .await
-            .map_err(|_| Error::Planning)?
-            .normalize(&parent.plan.intent)?;
+        let candidate = tokio::time::timeout(
+            self.planning_timeout,
+            self.backend.plan_repair(&parent.plan),
+        )
+        .await
+        .map_err(|_| Error::Planning)?
+        .map_err(|_| Error::Planning)?
+        .normalize(&parent.plan.intent)?;
         if !matches_original(&parent.plan, &candidate) {
             return Err(Error::ReconciliationRequired);
         }
         Ok(candidate)
-    }
-
-    pub(super) async fn resolve_repair(&self, parent: &Record) -> Result<Plan> {
-        tokio::time::timeout(self.planning_timeout, self.missing_app_plan(parent))
-            .await
-            .map_err(|_| Error::Planning)?
     }
 
     /// Create a separate unapproved plan for a verified missing application.
