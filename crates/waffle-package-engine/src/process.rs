@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Allowlisted process commands with fixed executable paths and bounded lifetime/output.
-use crate::Task;
+use crate::{FlatpakKind, Task};
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use waffle_config::valid_remote;
@@ -40,32 +40,45 @@ pub enum ReadCommand {
         /// Explicit system or daemon-owner user namespace.
         scope: InstallationScope,
     },
-    /// Ask Flatpak which app updates it sees in one configured catalog.
+    /// Ask Flatpak which updates it sees in one configured catalog.
     FlatpakUpdates {
+        /// Only the selected ref kind may be returned.
+        kind: FlatpakKind,
         /// Configured remote, validated again by the launcher.
         remote: String,
         /// Explicit system or daemon-owner user namespace.
         scope: InstallationScope,
     },
-    /// Read one deployed app's exact ref, origin and commit.
+    /// Read the exact identity, origin and commit of one deployed ref.
     FlatpakDeployment {
-        /// Validated application/architecture/branch.
+        /// Only the selected ref kind may be returned.
+        kind: FlatpakKind,
+        /// Validated name/architecture/branch.
         id: String,
         /// Configured installation scope.
         scope: InstallationScope,
     },
     /// Read the selected catalog commit only after the local origin matches.
     FlatpakCatalogCommit {
-        /// Validated application/architecture/branch.
+        /// Only the selected ref kind may be returned.
+        kind: FlatpakKind,
+        /// Validated name/architecture/branch.
         id: String,
         /// Configured remote name.
         remote: String,
         /// Configured installation scope.
         scope: InstallationScope,
     },
-    /// Read active app commits for comparison with pending updates.
+    /// Read active commits for comparison with pending updates.
     FlatpakActive {
+        /// Only the selected ref kind may be returned.
+        kind: FlatpakKind,
         /// Same installation used by the cached listing.
+        scope: InstallationScope,
+    },
+    /// Read all direct runtime declarations locally. No caller input is passed to Flatpak.
+    FlatpakRuntimeApps {
+        /// Application installation scope fixed by the daemon.
         scope: InstallationScope,
     },
     /// Enumerate applications in one local Flatpak installation, without a catalog.
@@ -147,7 +160,7 @@ impl ReadCommand {
                     ],
                 ))
             }
-            Self::FlatpakUpdates { remote, scope } => {
+            Self::FlatpakUpdates { remote, scope, kind } => {
                 if !valid_remote(remote) {
                     return Err(WaffleError::new(
                         ErrorCode::InvalidInput,
@@ -159,37 +172,44 @@ impl ReadCommand {
                     "remote-ls".into(),
                     "--cached".into(),
                     "--updates".into(),
-                    "--app".into(),
+                    kind.filter().into(),
                     "--all".into(),
                     "--columns=ref:full,origin:full,commit:full".into(),
                     "--".into(),
                     remote.clone(),
                 ]))
             }
-            Self::FlatpakDeployment {id, scope} => {
+            Self::FlatpakDeployment {id, scope, kind} => {
                 validate_id(PackageSource::Flatpak,id)?;
                 Ok(("/usr/bin/flatpak", vec![
                     scope_arg(*scope).into(), "info".into(), "--show-ref".into(),
-                    "--show-origin".into(), "--show-commit".into(), "--".into(), format!("app/{id}"),
+                    "--show-origin".into(), "--show-commit".into(), "--".into(), format!("{}{id}", kind.prefix()),
                 ]))
             }
-            Self::FlatpakCatalogCommit {id, remote, scope} => {
+            Self::FlatpakCatalogCommit {id, remote, scope, kind} => {
                 validate_id(PackageSource::Flatpak,id)?;
                 if !valid_remote(remote) {
                     return Err(WaffleError::new(ErrorCode::InvalidInput, "Invalid configured Flatpak remote."));
                 }
                 Ok(("/usr/bin/flatpak", vec![
                     scope_arg(*scope).into(), "remote-info".into(), "--cached".into(),
-                    "--show-ref".into(), "--show-commit".into(), "--".into(), remote.clone(), format!("app/{id}"),
+                    "--show-ref".into(), "--show-commit".into(), "--".into(), remote.clone(), format!("{}{id}", kind.prefix()),
                 ]))
             }
-            Self::FlatpakActive { scope } => Ok(("/usr/bin/flatpak", vec![
+            Self::FlatpakActive { scope, kind } => Ok(("/usr/bin/flatpak", vec![
                 scope_arg(*scope).into(),
                 "list".into(),
-                "--app".into(),
+                kind.filter().into(),
                 "--all".into(),
                 "--columns=ref:full,origin:full,active:full".into(),
             ])),
+            Self::FlatpakRuntimeApps { scope } => Ok((
+                "/usr/bin/flatpak",
+                vec![
+                    scope_arg(*scope).into(), "list".into(), "--app".into(), "--all".into(),
+                    "--columns=ref:full,runtime:full".into(),
+                ],
+            )),
             Self::FlatpakInstalled { scope } => Ok((
                 "/usr/bin/flatpak",
                 vec![
@@ -242,18 +262,25 @@ mod tests {
     #[tokio::test]
     async fn flatpak_update_warning_never_looks_like_success() {
         for operation in [
+            ReadCommand::FlatpakRuntimeApps {
+                scope: InstallationScope::User,
+            },
             ReadCommand::FlatpakUpdates {
+                kind: FlatpakKind::App,
                 remote: "example".into(),
                 scope: InstallationScope::User,
             },
             ReadCommand::FlatpakActive {
+                kind: FlatpakKind::App,
                 scope: InstallationScope::System,
             },
             ReadCommand::FlatpakDeployment {
+                kind: FlatpakKind::App,
                 id: "org.example.Test/x86_64/stable".into(),
                 scope: InstallationScope::User,
             },
             ReadCommand::FlatpakCatalogCommit {
+                kind: FlatpakKind::App,
                 id: "org.example.Test/x86_64/stable".into(),
                 remote: "example".into(),
                 scope: InstallationScope::System,
@@ -1147,6 +1174,7 @@ async fn run_process(
             | ReadCommand::FlatpakActive { .. }
             | ReadCommand::FlatpakDeployment { .. }
             | ReadCommand::FlatpakCatalogCommit { .. }
+            | ReadCommand::FlatpakRuntimeApps { .. }
     ) && !stderr.is_empty()
     {
         return Err(crate::backend_failure());

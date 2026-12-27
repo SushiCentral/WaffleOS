@@ -195,6 +195,78 @@ fn validates_native_catalogs_and_resolver_references() {
 }
 
 #[test]
+fn runtime_app_lists_bind_the_requested_runtime_and_reject_incomplete_results() {
+    let id = "org.example.Platform/x86_64/1";
+    let app = "org.example.App/x86_64/stable";
+    let op = Operation::FlatpakRuntimeApps { id: id.into() };
+    let wire = json!({"version":API_VERSION,"id":1,"operation":&op});
+    assert!(crate::decode_request(wire.to_string().as_bytes()).is_ok());
+    for key in ["scope", "remote", "apply", "args"] {
+        let mut bad = wire.clone();
+        bad["operation"][key] = json!("system");
+        assert!(crate::decode_request(bad.to_string().as_bytes()).is_err());
+    }
+    let reply = success(json!({"type":"flatpak_runtime_apps",
+        "results":{"id":id, "scope":"user","apps":[app],"truncated":false}}));
+    assert!(accepted(&op, &reply));
+    for (key, value) in [
+        ("apps", json!([app, app])),
+        ("apps", json!(["--unsafe"])),
+        ("apps", json!(["org.example.Other/x86_64/stable", app])),
+        ("id", json!(app)),
+        ("scope", json!("remote")),
+        ("truncated", json!(true)),
+        ("unused", json!(true)),
+    ] {
+        let mut invalid = reply.clone();
+        invalid["outcome"]["data"]["results"][key] = value;
+        assert!(!accepted(&op, &invalid));
+    }
+}
+
+#[test]
+fn runtime_reads_never_accept_a_reply_for_a_different_kind() {
+    let id = "org.example.Platform/x86_64/1";
+    for (tag, op, app_op, payload, field) in [
+        (
+            "flatpak_runtime_updates",
+            Operation::FlatpakRuntimeUpdates {},
+            Operation::FlatpakUpdates {},
+            json!({"scope":"user","remote":"test","truncated":false,"packages":[{"id":id,
+         "installed_commit_prefix":"0123456789ab","available_commit_prefix":"bcdef0123456"}]}),
+            "results",
+        ),
+        (
+            "flatpak_runtime_update_info",
+            Operation::FlatpakRuntimeUpdateInfo { id: id.into() },
+            Operation::FlatpakUpdateInfo { id: id.into() },
+            json!({"scope":"user","remote":"test",
+         "id":id,"installed_commit":"a".repeat(64),"available_commit":"b".repeat(64)}),
+            "info",
+        ),
+    ] {
+        let mut request = json!({"version": API_VERSION,"id":1,"operation":&op});
+        assert!(crate::decode_request(request.to_string().as_bytes()).is_ok());
+        for key in ["remote", "scope", "apply", "commit", "kind", "args"] {
+            request["operation"][key] = json!("other");
+            assert!(crate::decode_request(request.to_string().as_bytes()).is_err());
+            if let Some(fields) = request["operation"].as_object_mut() {
+                fields.remove(key);
+            }
+        }
+        let mut reply = success(json!({"type":tag,(field):payload}));
+        assert!(accepted(&op, &reply));
+        assert!(!accepted(&app_op, &reply));
+        reply["outcome"]["data"]["type"] = json!(tag.replace("_runtime", ""));
+        assert!(accepted(&app_op, &reply));
+        assert!(!accepted(&op, &reply));
+        reply["outcome"]["data"]["type"] = json!(tag);
+        reply["outcome"]["data"][field]["remote"] = json!("--unsafe");
+        assert!(!accepted(&op, &reply));
+    }
+}
+
+#[test]
 fn exact_app_comparison_rejects_implicit_sources_and_incomplete_commits() {
     let id = "org.example.App/x86_64/stable";
     let op = Operation::FlatpakUpdateInfo { id: id.into() };

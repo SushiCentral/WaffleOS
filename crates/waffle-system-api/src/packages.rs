@@ -205,12 +205,28 @@ pub struct PackageUpdates {
     pub truncated: bool,
 }
 
-/// A different application commit reported by Flatpak's cached update listing.
+/// Apps installed in one scope that declare the specified runtime.
+/// Runtime resolution can cross installations. This is a reference list,
+/// never an indication that a runtime or extension can safely be removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlatpakRuntimeApps {
+    /// Exact runtime name/architecture/branch.
+    pub id: String,
+    /// The installation from which application declarations were read.
+    pub scope: InstallationScope,
+    /// Unique, sorted application refs without the app/ prefix.
+    pub apps: Vec<String>,
+    /// More matching declarations were present.
+    pub truncated: bool,
+}
+
+/// A different app or runtime commit reported by Flatpak's cached update listing.
 /// These prefixes are display hints only. They never authorize a deployment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlatpakUpdate {
-    /// Application/architecture/branch in the selected installation.
+    /// Name/architecture/branch for the ref kind specified by the response.
     pub id: String,
     /// Abbreviated active commit reported by Flatpak.
     pub installed_commit_prefix: String,
@@ -218,7 +234,7 @@ pub struct FlatpakUpdate {
     pub available_commit_prefix: String,
 }
 
-/// Application updates visible in one configured Flatpak namespace.
+/// Updates for a single ref kind visible in one configured Flatpak namespace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlatpakUpdates {
@@ -226,7 +242,7 @@ pub struct FlatpakUpdates {
     pub scope: InstallationScope,
     /// The configured remote, shared by every result.
     pub remote: String,
-    /// Candidates sorted by their full application identifiers.
+    /// Candidates sorted by their full identifiers within that kind.
     pub packages: Vec<FlatpakUpdate>,
     /// More matches were available than the response limit.
     pub truncated: bool,
@@ -237,11 +253,11 @@ pub struct FlatpakUpdates {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlatpakUpdateInfo {
-    /// Application/architecture/branch without the app/ prefix.
+    /// Name/architecture/branch without the app/ or runtime/ prefix.
     pub id: String,
     /// Installation selected by the daemon.
     pub scope: InstallationScope,
-    /// Configured remote, checked against the installed app's origin.
+    /// Configured remote, checked against the installed ref's origin.
     pub remote: String,
     /// Full commit reported for the local deployment.
     pub installed_commit: String,
@@ -303,7 +319,7 @@ pub fn validate_id(source: PackageSource, id: &str) -> Result<()> {
     {
         return Err(WaffleError::new(
             ErrorCode::InvalidInput,
-            "A Flatpak identifier must include application, architecture, and branch.",
+            "A Flatpak identifier must include name, architecture, and branch.",
         ));
     }
     Ok(())

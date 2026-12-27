@@ -17,7 +17,7 @@ import sys
 import flatpak_vm as worker
 import validate_arch as native
 import validate_flatpak_guest as guest
-from validate_flatpak_reads import verify_info, verify_update
+from validate_flatpak_reads import verify_info, verify_runtime_apps, verify_update
 import validate_system as vm
 
 TOOLS = Path("/opt/waffle-tests")
@@ -65,10 +65,10 @@ def update_candidate() -> dict:
     env = dict(worker.ENV)
     # Never mutate the caller's HOME or XDG state. These subprocesses only
     # see the dedicated disposable installation.
-    def commit(remote):
+    def commit(remote, ref=worker.APP):
         args = (["remote-info", "--cached", "--show-commit", worker.REMOTE]
                 if remote else ["info", "--show-commit"])
-        result = vm.command(["/usr/bin/flatpak", "--user", *args, worker.APP],
+        result = vm.command(["/usr/bin/flatpak", "--user", *args, ref],
                             env=env, timeout=20, capture_output=True, text=True)
         value = result.stdout.strip()
         native.require(re.fullmatch("[0-9a-f]{64}", value) is not None,
@@ -77,7 +77,8 @@ def update_candidate() -> dict:
 
     before = commit(False)
     latest = commit(True)
-    native.require(before != latest, "Missing signed update candidate.")
+    runtime = (commit(False, worker.RUNTIME), commit(True, worker.RUNTIME))
+    native.require(len(set((before, latest, *runtime))) == 4, "Missing distinct signed update candidates.")
     with tempfile.TemporaryDirectory(dir=worker.ROOT, prefix="read-") as temp:
         base = Path(temp)
         env["XDG_RUNTIME_DIR"] = str(base)
@@ -89,9 +90,24 @@ def update_candidate() -> dict:
             process = native.start_daemon(daemon, config, env, log)
             try:
                 native.wait_ready(process, path)
+                declaration = vm.command(["/usr/bin/flatpak", "--user", "info", "--show-runtime",
+                                          "--", worker.APP], env=env, timeout=20,
+                                         capture_output=True, text=True)
+                native.require(not declaration.stderr and declaration.stdout.strip() == worker.RUNTIME[8:],
+                               "Unexpected runtime declared by the test app.")
+                verify_runtime_apps(native.cli(cli, env, "runtime-apps", "flatpak", worker.RUNTIME[8:]),
+                                    "user", installed=True)
                 data = native.cli(cli, env, "updates", "flatpak")
                 verify_update(data, before, latest)
                 verify_info(native.cli(cli, env, "update-info", "flatpak", worker.APP[4:]), before, latest)
+                verify_update(native.cli(cli, env, "updates", "flatpak", "runtime"),
+                              *runtime, runtime=True)
+                verify_info(native.cli(cli, env, "update-info", "flatpak", "runtime", worker.RUNTIME[8:]),
+                            *runtime, runtime=True)
+                for args in (("runtime", worker.APP[4:]), (worker.RUNTIME[8:],)):
+                    invalid = native.cli_response(cli, env, "update-info", "flatpak", *args)
+                    native.require(invalid["outcome"].get("error", {}).get("code") == "backend_failure",
+                                   "A different ref kind was silently substituted.")
                 other = worker.APP[4:].rsplit("/", 1)[0] + "/other"
                 missing = native.cli_response(cli, env, "update-info", "flatpak", other)
                 native.require(missing["outcome"].get("error", {}).get("code") == "backend_failure",
@@ -102,9 +118,12 @@ def update_candidate() -> dict:
                 native.require(not path.exists(), "App update test socket was left behind.")
             finally:
                 native.cleanup_daemon(process)
-    native.require((before, latest) == (commit(False), commit(True)),
+    native.require((before, latest) == (commit(False), commit(True))
+                   and runtime == (commit(False, worker.RUNTIME), commit(True, worker.RUNTIME)),
                    "Checking updates changed active or available commits.")
     return {"scope": "user", "configured_remote": worker.REMOTE, "packages": 1,
+            "runtime_updates": 1, "distinct_commits": 4, "cross_kind_lookup": "refused",
+            "direct_runtime_apps": 1,
             "server_stopped": True, "matched_full_commits": True, "installed_unchanged": True,
             "exact_comparison": True, "unknown_branch": "refused"}
 

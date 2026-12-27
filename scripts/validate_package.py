@@ -128,8 +128,11 @@ def inspect_package(archive: Path, stage: Path) -> dict:
                 validate_arch.require(metadata["id"] == bash["id"], "Staged native metadata differs from search.")
                 updates = validate_arch.cli(stage / "usr/bin/waffle-client", env, "updates")
                 validate_arch.compare_updates(updates, validate_arch.pacman_updates(env)[0])
-                validate_arch.check_missing_flatpak_remote(
-                    validate_arch.cli_response(stage / "usr/bin/waffle-client", env, "updates", "flatpak"))
+                for args in (("updates", "flatpak"), ("updates", "flatpak", "runtime"),
+                             ("update-info", "flatpak", "org.example.App/x86_64/stable"),
+                             ("update-info", "flatpak", "runtime", "org.example.Platform/x86_64/1")):
+                    validate_arch.check_missing_flatpak_remote(
+                        validate_arch.cli_response(stage / "usr/bin/waffle-client", env, *args))
                 preview = validate_arch.cli(stage / "usr/bin/waffle-client", env, "upgrade-preview")
                 validate_arch.require(preview.get("type") == "upgrade_preview", "Staged preview returned the wrong response type.")
                 installed_inventory = validate_arch.cli(stage / "usr/bin/waffle-client", env, "installed", "system")["results"]
@@ -138,7 +141,8 @@ def inspect_package(archive: Path, stage: Path) -> dict:
                 validate_arch.require(not path.exists(), "Staged daemon did not remove its socket.")
             finally:
                 validate_arch.cleanup_daemon(process)
-    return {"files": len(members), "exact_manifest": "passed", "license_packages": len(inventory["packages"]), "packaged_binaries_native_read": "passed", "packaged_installed_inventory": "passed", "packaged_updates": "passed", "app_updates_without_remote": "unavailable", "packaged_upgrade_preview": "passed", "offline_user_unit_verify": "passed", "global_install": "not performed", "systemd_start": "not tested"}
+    return {"files": len(members), "exact_manifest": "passed", "license_packages": len(inventory["packages"]), "packaged_binaries_native_read": "passed", "packaged_installed_inventory": "passed", "packaged_updates": "passed", "app_updates_without_remote": "unavailable",
+            "runtime_updates_without_remote": "unavailable", "exact_lookups_without_remote": "unavailable", "packaged_upgrade_preview": "passed", "offline_user_unit_verify": "passed", "global_install": "not performed", "systemd_start": "not tested"}
 
 
 def main() -> int:

@@ -129,7 +129,7 @@ def check_missing_flatpak_remote(response: dict) -> None:
     outcome = response.get("outcome", {})
     require(response.get("version") == API_VERSION and outcome.get("status") == "error"
             and outcome.get("error", {}).get("code") == "backend_unavailable",
-            "Missing configured remote should make app updates unavailable.")
+            "Missing configured remote should make update checks unavailable.")
 
 
 def pacman_inventory(client: Path, env: dict) -> dict[str, str]:
@@ -438,6 +438,11 @@ def smoke(report: dict, remote: str | None, scope: str = "system") -> None:
                 require(package["scope"] == "system", "Pacman metadata returned an invalid scope.")
                 installed = pacman_inventory(client, env)
                 if Path("/usr/bin/flatpak").is_file():
+                    declarations = cli(client, env, "runtime-apps", "flatpak", "org.example.Platform/x86_64/1")
+                    require(declarations["type"] == "flatpak_runtime_apps"
+                            and declarations["results"]["scope"] == scope,
+                            "Runtime declaration lookup returned the wrong installation.")
+                    report["observations"]["flatpak_declarations_scope"] = scope
                     flatpak_inventory = cli(client, env, "installed", "flatpak")["results"]
                     require(
                         not flatpak_inventory["failures"]
@@ -484,6 +489,15 @@ def smoke(report: dict, remote: str | None, scope: str = "system") -> None:
                     require(available["type"] == "flatpak_updates" and result["scope"] == scope
                             and result["remote"] == remote and isinstance(result["packages"], list),
                             "The Flatpak updates response has the wrong source.")
+                    runtimes = cli(client, env, "updates", "flatpak", "runtime")
+                    runtime_results = runtimes["results"]
+                    require(runtimes["type"] == "flatpak_runtime_updates" and runtime_results["scope"] == scope
+                            and runtime_results["remote"] == remote and isinstance(runtime_results["packages"], list),
+                            "The Flatpak runtime response has the wrong source.")
+                    report["observations"]["flatpak_cached_runtime_updates"] = {
+                        "scope": scope, "count": len(runtime_results["packages"]),
+                        "truncated": runtime_results["truncated"],
+                    }
                     report["observations"]["flatpak_cached_updates"] = {
                         "scope": scope, "count": len(result["packages"]), "truncated": result["truncated"],
                     }
@@ -491,6 +505,10 @@ def smoke(report: dict, remote: str | None, scope: str = "system") -> None:
                     check_missing_flatpak_remote(cli_response(client, env, "updates", "flatpak"))
                     check_missing_flatpak_remote(cli_response(
                         client, env, "update-info", "flatpak", "org.example.Test/x86_64/stable"))
+                    for args in (("updates", "flatpak", "runtime"),
+                                 ("update-info", "flatpak", "runtime", "org.example.Platform/x86_64/1")):
+                        check_missing_flatpak_remote(cli_response(client, env, *args))
+                    report["observations"]["flatpak_runtime_updates_without_remote"] = "unavailable"
                     report["observations"]["flatpak_updates_without_remote"] = "unavailable"
                 for payload, code in [
                     (b"not-json", "malformed_request"),

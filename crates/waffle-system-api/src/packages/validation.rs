@@ -32,8 +32,21 @@ pub fn valid_flatpak_commit(value: &str) -> bool {
     value.len() == 64 && valid_commit_prefix(value)
 }
 
-/// Verify a comparison is complete and belongs to the requested application.
-pub fn valid_app_info(item: &FlatpakUpdateInfo, id: &str) -> bool {
+/// Validate a bounded, deterministic local runtime reference list.
+pub fn valid_runtime_apps(result: &super::FlatpakRuntimeApps, runtime: &str) -> bool {
+    result.id == runtime
+        && validate_id(PackageSource::Flatpak, runtime).is_ok()
+        && result.apps.len() <= super::MAX_PACKAGE_UPDATES
+        && (!result.truncated || result.apps.len() == super::MAX_PACKAGE_UPDATES)
+        && result.apps.is_sorted_by(|a, b| a < b)
+        && result
+            .apps
+            .iter()
+            .all(|id| validate_id(PackageSource::Flatpak, id).is_ok())
+}
+
+/// Verify a comparison is complete and belongs to the requested ref.
+pub fn valid_flatpak_info(item: &FlatpakUpdateInfo, id: &str) -> bool {
     item.id == id
         && validate_id(PackageSource::Flatpak, id).is_ok()
         && valid_remote(&item.remote)
@@ -41,8 +54,8 @@ pub fn valid_app_info(item: &FlatpakUpdateInfo, id: &str) -> bool {
         && valid_flatpak_commit(&item.available_commit)
 }
 
-/// The display prefixes must distinguish the two versions of this exact app.
-pub fn valid_app_update(item: &FlatpakUpdate) -> bool {
+/// The display prefixes must distinguish the two versions of this exact ref.
+pub fn valid_flatpak_update(item: &FlatpakUpdate) -> bool {
     let active = &item.installed_commit_prefix;
     let available = &item.available_commit_prefix;
     validate_id(PackageSource::Flatpak, &item.id).is_ok()

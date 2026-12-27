@@ -25,7 +25,7 @@ def run(*args: str) -> str:
 
 def export_signed(version: str, root: Path) -> None:
     """Create the private repository and signed objects without registering a remote."""
-    require(version in ("one", "two", "three", "during-transfer", "four"), "Unknown fixture version.")
+    require(version in ("one", "two", "three", "during-transfer", "four", "read-update"), "Unknown fixture version.")
     repo = str(root / "repo")
     keys = str(root / "keys")
     if version == "one":
@@ -36,15 +36,18 @@ def export_signed(version: str, root: Path) -> None:
     fingerprint, = (row.split(":")[9] for row in listing.splitlines() if row.startswith("fpr:"))
     signing = [f"--gpg-sign={fingerprint}", f"--gpg-homedir={keys}"]
     app = root / "app"
+    runtime = root / "platform"
     if version == "one":
-        runtime = root / "platform"
         for path in (runtime / "usr/bin", runtime / "files", runtime / "export",
                      app / "files/bin", app / "export"):
             path.mkdir(parents=True)
-        (runtime / "usr/bin/fixture").write_text("Waffle test runtime\n")
         (runtime / "metadata").write_text(
             f"[Runtime]\nname={RUNTIME.split('/')[1]}\nruntime={RUNTIME[8:]}\n"
             "sdk=org.example.Sdk/x86_64/1\n")
+    if version in ("one", "read-update"):
+        # Keep same-name refs in independent user and system repos distinct.
+        # Only the read fixture publishes an update to the installed runtime.
+        (runtime / "usr/bin/fixture").write_text(f"Waffle runtime {version} {os.urandom(16).hex()}\n")
         run("flatpak", "build-export", "--runtime", "--arch=x86_64", *signing, repo, str(runtime), "1")
     executable = app / "files/bin/waffle-test"
     executable.write_text(f"#!/bin/sh\n# Version {version}\nexit 0\n")
@@ -194,11 +197,12 @@ def main() -> None:
                 prepare_read_fixture()
             # A signed newer commit for the real client/daemon read check.
             # Only this setup step is allowed to populate the remote cache.
-            publish("during-transfer")
+            publish("read-update")
             with serve():
-                available = run("/usr/bin/flatpak", "--user", "remote-ls", "--app", "--updates",
-                                "--columns=ref:full", "--", REMOTE)
-            require(available.strip() == APP, "Expected one pending test update.")
+                for kind, ref in (("--app", APP), ("--runtime", RUNTIME)):
+                    available = run("/usr/bin/flatpak", "--user", "remote-ls", kind, "--updates",
+                                    "--all", "--columns=ref:full", "--", REMOTE)
+                    require(available.strip() == ref, "Expected one pending test update per kind.")
         elif action == "stop-after-runtime":
             _, _, installed = Adapter().snapshot()
             require(not installed, "The interruption fixture requires an empty installation.")

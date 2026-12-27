@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
-    MAX_UPGRADE_PREVIEW_ITEMS, Provider, Task, backend_failure,
+    FlatpakKind, MAX_UPGRADE_PREVIEW_ITEMS, Provider, Task, backend_failure,
     process::{CommandRunner, ReadCommand},
     unavailable, validate_candidate, validate_installed,
 };
@@ -163,7 +163,27 @@ impl Provider for NativeProvider {
             parse_pacman_updates(&output)
         })
     }
-    fn flatpak_update_info<'a>(&'a self, id: &'a str) -> Task<'a, FlatpakUpdateInfo> {
+    fn flatpak_runtime_apps<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Task<'a, waffle_system_api::packages::FlatpakRuntimeApps> {
+        Box::pin(async move {
+            if self.source != PackageSource::Flatpak {
+                return Err(unavailable());
+            }
+            validate_id(PackageSource::Flatpak, id)?;
+            let output = self
+                .runner
+                .run(ReadCommand::FlatpakRuntimeApps { scope: self.scope })
+                .await?;
+            crate::flatpak_runtime_apps::parse(&output, id, self.scope)
+        })
+    }
+    fn flatpak_update_info<'a>(
+        &'a self,
+        kind: FlatpakKind,
+        id: &'a str,
+    ) -> Task<'a, FlatpakUpdateInfo> {
         Box::pin(async move {
             let remote = self.remote.as_ref().ok_or_else(unavailable)?;
             let scope = self.scope;
@@ -171,20 +191,23 @@ impl Provider for NativeProvider {
             let local = self
                 .runner
                 .run(ReadCommand::FlatpakDeployment {
+                    kind,
                     id: id.into(),
                     scope,
                 })
                 .await?;
-            let installed_commit = crate::flatpak_updates::exact_commit(&local, id, Some(remote))?;
+            let installed_commit =
+                crate::flatpak_updates::exact_commit(&local, kind, id, Some(remote))?;
             let catalog = self
                 .runner
                 .run(ReadCommand::FlatpakCatalogCommit {
+                    kind,
                     id: id.into(),
                     remote: remote.clone(),
                     scope,
                 })
                 .await?;
-            let available_commit = crate::flatpak_updates::exact_commit(&catalog, id, None)?;
+            let available_commit = crate::flatpak_updates::exact_commit(&catalog, kind, id, None)?;
             Ok(FlatpakUpdateInfo {
                 id: id.into(),
                 scope,
@@ -194,13 +217,14 @@ impl Provider for NativeProvider {
             })
         })
     }
-    fn flatpak_updates(&self) -> Task<'_, FlatpakUpdates> {
+    fn flatpak_updates(&self, kind: FlatpakKind) -> Task<'_, FlatpakUpdates> {
         Box::pin(async move {
             let remote = self.remote.as_ref().ok_or_else(unavailable)?;
             let scope = self.scope;
             let candidates = self
                 .runner
                 .run(ReadCommand::FlatpakUpdates {
+                    kind,
                     remote: remote.clone(),
                     scope,
                 })
@@ -209,10 +233,10 @@ impl Provider for NativeProvider {
                 String::new()
             } else {
                 self.runner
-                    .run(ReadCommand::FlatpakActive { scope })
+                    .run(ReadCommand::FlatpakActive { scope, kind })
                     .await?
             };
-            crate::flatpak_updates::compare(&candidates, &installed, remote, scope)
+            crate::flatpak_updates::compare(&candidates, &installed, remote, scope, kind)
         })
     }
     fn upgrade_preview(&self) -> Task<'_, UpgradePreview> {

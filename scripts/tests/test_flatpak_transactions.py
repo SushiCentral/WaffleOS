@@ -160,7 +160,8 @@ class BoundaryTests(unittest.TestCase):
     def test_scope_fixtures_reject_any_shared_commit(self):
         user = ("a" * 64, "b" * 64)
         with patch.object(readers, "require_markers"), patch.object(vm, "user_command"), \
-                patch.object(readers, "native_commits", side_effect=[user, (user[1], "c" * 64)]), \
+                patch.object(readers, "native_commits", side_effect=[
+                    user, ("d" * 64, "e" * 64), ("f" * 64, "0" * 64), (user[1], "c" * 64)]), \
                 patch.object(readers, "configure"), patch.object(readers, "check_system_scope"), \
                 patch.object(readers, "seed_system"), patch.object(readers, "check_installed_scope") as check, \
                 patch("builtins.print"):
@@ -171,17 +172,23 @@ class BoundaryTests(unittest.TestCase):
     def test_catalog_isolation_requires_empty_system_inventory_and_explicit_failure(self):
         empty = {"results": {"total": 0, "packages": [], "failures": []}}
         error = {"outcome": {"status": "error", "error": {"code": "backend_failure"}}}
+        local = {"type": "flatpak_runtime_apps",
+                 "results": {"id": worker.RUNTIME[8:], "scope": "system", "apps": [], "truncated": False}}
         with patch.object(vm, "user_cli", return_value=empty) as cli, \
                 patch.object(vm, "user_command", return_value=SimpleNamespace(
                     stdout=json.dumps(error), returncode=1)) as command:
+            cli.side_effect = [empty, local]
             readers.check_system_scope()
+            cli.side_effect = None
             cli.return_value = {"results": {**empty["results"], "packages": [{"scope": "user"}]}}
             with self.assertRaises(vm.native.ValidationError):
                 readers.check_system_scope()
             cli.return_value = empty
             command.return_value.returncode = 0
+            cli.side_effect = [empty, local]
             with self.assertRaises(vm.native.ValidationError):
                 readers.check_system_scope()
+            cli.side_effect = [empty, local]
             command.return_value.returncode = 1
             error["outcome"]["error"]["code"] = "backend_timeout"
             command.return_value.stdout = json.dumps(error)
@@ -428,6 +435,38 @@ class ContainerTests(unittest.TestCase):
                         {"installed_commit": before[:12]}, {"available_commit": before}):
             with self.subTest(invalid=invalid), self.assertRaises(vm.native.ValidationError):
                 readers.verify_info({**data, "info": {**info, **invalid}}, before, latest)
+
+    def test_runtime_list_requires_the_selected_scope_and_exact_declarations(self):
+        results = {"scope": "user", "id": worker.RUNTIME[8:], "apps": [worker.APP[4:]], "truncated": False}
+        data = {"type": "flatpak_runtime_apps", "results": results}
+        readers.verify_runtime_apps(data, "user", installed=True)
+        for change in ({"apps": []}, {"scope": "system"}, {"truncated": True}, {"id": worker.APP[4:]}):
+            with self.subTest(change=change), self.assertRaises(vm.native.ValidationError):
+                readers.verify_runtime_apps({**data, "results": {**results, **change}}, "user", installed=True)
+
+    def test_runtime_and_app_update_results_cannot_be_substituted(self):
+        before, latest = "a" * 64, "b" * 64
+        item = {"id": worker.RUNTIME[8:], "installed_commit_prefix": before[:12],
+                "available_commit_prefix": latest[:12]}
+        data = {"type": "flatpak_runtime_updates",
+                "results": {"remote": worker.REMOTE, "scope": "system", "packages": [item], "truncated": False}}
+        info = {"type": "flatpak_runtime_update_info",
+                "info": {"remote": worker.REMOTE, "scope": "system", "id": worker.RUNTIME[8:],
+                         "installed_commit": before, "available_commit": latest}}
+        for check, response in ((readers.verify_update, data), (readers.verify_info, info)):
+            check(response, before, latest, "system", runtime=True)
+            with self.assertRaises(vm.native.ValidationError):
+                check(response, before, latest, "system")
+            with self.assertRaises(vm.native.ValidationError):
+                check(response, before, latest, runtime=True)
+            with self.assertRaises(vm.native.ValidationError):
+                check({**response, "type": response["type"].replace("_runtime", "")},
+                      before, latest, "system", runtime=True)
+        item["id"] = worker.APP[4:]
+        info["info"]["id"] = worker.APP[4:]
+        for check, response in ((readers.verify_update, data), (readers.verify_info, info)):
+            with self.assertRaises(vm.native.ValidationError):
+                check(response, before, latest, "system", runtime=True)
 
     def test_cache_consent_never_enables_transaction_work(self):
         for enabled in ("", "true", "yes", "0", "10"):

@@ -4,8 +4,8 @@ use crate::{
     API_VERSION, Data, MAX_RESPONSE_BYTES, Operation, Outcome, Request, Response,
     packages::{
         MAX_PACKAGE_UPDATES, MAX_SEARCH_RESULTS, PackageSource, ProviderFailure, safe_text,
-        valid_app_info, valid_app_update, valid_package_update, valid_remote, validate_candidate,
-        validate_installed, validate_upgrade_preview,
+        valid_flatpak_info, valid_flatpak_update, valid_package_update, valid_remote,
+        validate_candidate, validate_installed, validate_upgrade_preview,
     },
 };
 use waffle_core::{ErrorCode, Result, WaffleError};
@@ -138,10 +138,12 @@ fn valid_data(operation: &Operation, data: &Data) -> bool {
             ) && results.packages.is_sorted_by(|a, b| a.name < b.name)
                 && results.packages.iter().all(valid_package_update)
         }
-        (Operation::FlatpakUpdateInfo { id }, Data::FlatpakUpdateInfo { info }) => {
-            valid_app_info(info, id)
+        (Operation::FlatpakUpdateInfo { id }, Data::FlatpakUpdateInfo { info })
+        | (Operation::FlatpakRuntimeUpdateInfo { id }, Data::FlatpakRuntimeUpdateInfo { info }) => {
+            valid_flatpak_info(info, id)
         }
-        (Operation::FlatpakUpdates {}, Data::FlatpakUpdates { results }) => {
+        (Operation::FlatpakUpdates {}, Data::FlatpakUpdates { results })
+        | (Operation::FlatpakRuntimeUpdates {}, Data::FlatpakRuntimeUpdates { results }) => {
             valid_remote(&results.remote)
                 && bounded(
                     results.packages.len(),
@@ -149,7 +151,10 @@ fn valid_data(operation: &Operation, data: &Data) -> bool {
                     MAX_PACKAGE_UPDATES,
                 )
                 && results.packages.is_sorted_by(|a, b| a.id < b.id)
-                && results.packages.iter().all(valid_app_update)
+                && results.packages.iter().all(valid_flatpak_update)
+        }
+        (Operation::FlatpakRuntimeApps { id }, Data::FlatpakRuntimeApps { results }) => {
+            crate::packages::valid_runtime_apps(results, id)
         }
         (Operation::UpgradePreview {}, Data::UpgradePreview { preview }) => {
             validate_upgrade_preview(preview).is_ok()

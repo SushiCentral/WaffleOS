@@ -6,7 +6,7 @@ pub mod linux;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use waffle_core::{ErrorCode, Result, VERSION, WaffleError};
-use waffle_package_engine::PackageEngine;
+use waffle_package_engine::{FlatpakKind, PackageEngine};
 use waffle_system_api::{
     Data, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Operation, Response, decode_request,
     framing::{read_frame, write_frame},
@@ -61,14 +61,29 @@ impl Service {
                 .map(|results| Data::Updates { results }),
             Operation::FlatpakUpdateInfo { id } => self
                 .engine
-                .flatpak_update_info(&id)
+                .flatpak_update_info(FlatpakKind::App, &id)
                 .await
                 .map(|info| Data::FlatpakUpdateInfo { info }),
             Operation::FlatpakUpdates {} => self
                 .engine
-                .flatpak_updates()
+                .flatpak_updates(FlatpakKind::App)
                 .await
                 .map(|results| Data::FlatpakUpdates { results }),
+            Operation::FlatpakRuntimeUpdateInfo { id } => self
+                .engine
+                .flatpak_update_info(FlatpakKind::Runtime, &id)
+                .await
+                .map(|info| Data::FlatpakRuntimeUpdateInfo { info }),
+            Operation::FlatpakRuntimeUpdates {} => self
+                .engine
+                .flatpak_updates(FlatpakKind::Runtime)
+                .await
+                .map(|results| Data::FlatpakRuntimeUpdates { results }),
+            Operation::FlatpakRuntimeApps { id } => self
+                .engine
+                .flatpak_runtime_apps(&id)
+                .await
+                .map(|results| Data::FlatpakRuntimeApps { results }),
             Operation::UpgradePreview {} => self
                 .engine
                 .upgrade_preview()

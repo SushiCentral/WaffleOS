@@ -12,7 +12,28 @@ impl CommandRunner for Fixture {
     fn run(&self, command: ReadCommand) -> Task<'_, String> {
         Box::pin(async move {
             match command {
+                ReadCommand::FlatpakRuntimeApps { .. } => Ok(
+                    "org.example.Calculator/x86_64/stable\torg.example.Platform/x86_64/1\n".into(),
+                ),
                 ReadCommand::PacmanInstalled => Ok("zlib 1:1.3-1\nbash 5.3-1\n".into()),
+                ReadCommand::FlatpakUpdates {
+                    remote,
+                    kind: FlatpakKind::Runtime,
+                    ..
+                } if remote == "example" => Ok(
+                    "runtime/org.example.Calculator/x86_64/stable\texample\t123456789abc\n".into(),
+                ),
+                ReadCommand::FlatpakDeployment {
+                    id,
+                    kind: FlatpakKind::Runtime,
+                    ..
+                } => Ok(format!("runtime/{id} example {}\n", "a".repeat(64))),
+                ReadCommand::FlatpakCatalogCommit {
+                    id,
+                    remote,
+                    kind: FlatpakKind::Runtime,
+                    ..
+                } if remote == "example" => Ok(format!("runtime/{id} {}\n", "b".repeat(64))),
                 ReadCommand::FlatpakUpdates { remote, .. } if remote == "example" => {
                     Ok("app/org.example.Calculator/x86_64/stable\texample\t123456789abc\n".into())
                 }
@@ -69,6 +90,13 @@ async fn read_only_vertical_slice_over_framed_transport()
         Operation::Health {},
         Operation::SystemInfo {},
         Operation::Updates {},
+        Operation::FlatpakRuntimeApps {
+            id: "org.example.Platform/x86_64/1".into(),
+        },
+        Operation::FlatpakRuntimeUpdates {},
+        Operation::FlatpakRuntimeUpdateInfo {
+            id: "org.example.Calculator/x86_64/stable".into(),
+        },
         Operation::FlatpakUpdates {},
         Operation::FlatpakUpdateInfo {
             id: "org.example.Calculator/x86_64/stable".into(),
@@ -110,13 +138,18 @@ async fn read_only_vertical_slice_over_framed_transport()
             return Err("Unexpected service failure".into());
         };
         match (operation, data) {
-            (Operation::FlatpakUpdateInfo { id }, Data::FlatpakUpdateInfo { info }) => {
+            (
+                Operation::FlatpakRuntimeUpdateInfo { id },
+                Data::FlatpakRuntimeUpdateInfo { info },
+            )
+            | (Operation::FlatpakUpdateInfo { id }, Data::FlatpakUpdateInfo { info }) => {
                 assert_eq!(info.id, id);
                 assert_eq!(info.remote, "example");
                 assert_eq!(info.installed_commit, "a".repeat(64));
                 assert_eq!(info.available_commit, "b".repeat(64));
             }
-            (Operation::FlatpakUpdates {}, Data::FlatpakUpdates { results }) => {
+            (Operation::FlatpakRuntimeUpdates {}, Data::FlatpakRuntimeUpdates { results })
+            | (Operation::FlatpakUpdates {}, Data::FlatpakUpdates { results }) => {
                 assert_eq!(
                     results.scope,
                     waffle_system_api::packages::InstallationScope::System
@@ -137,6 +170,11 @@ async fn read_only_vertical_slice_over_framed_transport()
                 assert_eq!(results.packages[0].installed_version, "5.3-1");
                 assert_eq!(results.packages[0].available_version, "5.3-2");
                 assert!(!results.packages[0].ignored);
+            }
+            (Operation::FlatpakRuntimeApps { id }, Data::FlatpakRuntimeApps { results }) => {
+                assert_eq!(results.id, id);
+                assert_eq!(results.apps, ["org.example.Calculator/x86_64/stable"]);
+                assert!(!results.truncated);
             }
             (Operation::UpgradePreview {}, Data::UpgradePreview { preview }) => {
                 assert_eq!(preview.additions.len(), 2);

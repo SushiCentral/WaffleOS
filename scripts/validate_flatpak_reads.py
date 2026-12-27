@@ -17,14 +17,16 @@ import validate_arch as native
 import validate_system as vm
 
 
-def verify_update(data: dict, before: str, latest: str, scope: str = "user") -> None:
-    native.require(data.get("type") == "flatpak_updates", "Missing Flatpak update response.")
+def verify_update(data: dict, before: str, latest: str, scope: str = "user", *, runtime: bool = False) -> None:
+    tag = "flatpak_runtime_updates" if runtime else "flatpak_updates"
+    native.require(data.get("type") == tag, "Missing or incorrect Flatpak update response.")
     results = data["results"]
     native.require(results.get("remote") == worker.REMOTE and results.get("scope") == scope
                    and results.get("truncated") is False and len(results.get("packages", [])) == 1,
                    "Flatpak update response has the wrong source or count.")
     item = results["packages"][0]
-    native.require(item.get("id") == worker.APP[4:], "Wrong app update identity.")
+    expected_id = worker.RUNTIME[8:] if runtime else worker.APP[4:]
+    native.require(item.get("id") == expected_id, "Wrong update identity.")
     for key, full in (("installed_commit_prefix", before), ("available_commit_prefix", latest)):
         prefix = item.get(key)
         native.require(isinstance(prefix, str) and 12 <= len(prefix) <= 64 and full.startswith(prefix),
@@ -33,11 +35,20 @@ def verify_update(data: dict, before: str, latest: str, scope: str = "user") -> 
                    "Indistinguishable Flatpak update commits.")
 
 
-def verify_info(data: dict, before: str, latest: str, scope: str = "user") -> None:
-    expected = {"id": worker.APP[4:], "scope": scope, "remote": worker.REMOTE,
+def verify_info(data: dict, before: str, latest: str, scope: str = "user", *, runtime: bool = False) -> None:
+    tag = "flatpak_runtime_update_info" if runtime else "flatpak_update_info"
+    expected_id = worker.RUNTIME[8:] if runtime else worker.APP[4:]
+    expected = {"id": expected_id, "scope": scope, "remote": worker.REMOTE,
                 "installed_commit": before, "available_commit": latest}
-    native.require(data == {"type": "flatpak_update_info", "info": expected},
-                   "App details differ from the independent full commit queries.")
+    native.require(data == {"type": tag, "info": expected},
+                   "Details differ from the independent full commit queries.")
+
+
+def verify_runtime_apps(data: dict, scope: str, *, installed: bool) -> None:
+    expected = {"id": worker.RUNTIME[8:], "scope": scope, "truncated": False,
+                "apps": [worker.APP[4:]] if installed else []}
+    native.require(data == {"type": "flatpak_runtime_apps", "results": expected},
+                   "Runtime declarations differed from the selected app installation.")
 
 
 def require_markers() -> None:
@@ -102,21 +113,22 @@ def seed_system() -> None:
                            "The signed system repository must require both verifications.")
             fixture.run("/usr/bin/flatpak", "--system", "install", "--noninteractive",
                         "--no-related", "--", worker.REMOTE, worker.APP)
-        fixture.export_signed("two", root)
+        fixture.export_signed("read-update", root)
         # Warm the catalog under the identity that will perform the reads.
         with transport.serve(system_fixture=True):
-            pending = flatpak("system", "remote-ls", "--app", "--updates", "--columns=ref:full",
-                              "--", worker.REMOTE)
-            native.require(pending == worker.APP, "Expected one pending system app update.")
+            for kind, ref in (("--app", worker.APP), ("--runtime", worker.RUNTIME)):
+                pending = flatpak("system", "remote-ls", kind, "--updates", "--all", "--columns=ref:full",
+                                  "--", worker.REMOTE)
+                native.require(pending == ref, "Expected one pending system update per kind.")
     except worker.Refusal as error:
         raise native.ValidationError("Signed system fixture failed: " + str(error)) from error
 
 
-def native_commits(scope: str) -> tuple[str, str]:
+def native_commits(scope: str, ref: str = worker.APP) -> tuple[str, str]:
     values = []
     for args in (("info", "--show-commit"),
                  ("remote-info", "--cached", "--show-commit", worker.REMOTE)):
-        value = flatpak(scope, *args, worker.APP)
+        value = flatpak(scope, *args, ref)
         native.require(re.fullmatch("[0-9a-f]{64}", value),
                        "Invalid native Flatpak commit.")
         values.append(value)
@@ -128,7 +140,9 @@ def check_system_scope() -> None:
     inventory = vm.user_cli("installed", "flatpak")["results"]
     native.require(inventory["total"] == 0 and not inventory["failures"] and not inventory["packages"],
                    "System scope saw another installation.")
-    for args in (("updates", "flatpak"), ("update-info", "flatpak", worker.APP[4:])):
+    verify_runtime_apps(vm.user_cli("runtime-apps", "flatpak", worker.RUNTIME[8:]), "system", installed=False)
+    for args in (("updates", "flatpak"), ("update-info", "flatpak", worker.APP[4:]),
+                 ("updates", "flatpak", "runtime"), ("update-info", "flatpak", "runtime", worker.RUNTIME[8:])):
         result = vm.user_command("/usr/bin/waffle-client", *args, ok=False)
         response = json.loads(result.stdout)
         native.require(result.returncode != 0 and response["outcome"]["status"] == "error"
@@ -136,7 +150,7 @@ def check_system_scope() -> None:
                        "Missing system remote was hidden or another scope was used.")
 
 
-def check_installed_scope(scope: str, before: str, latest: str) -> None:
+def check_installed_scope(scope: str, before: str, latest: str, runtime: tuple[str, str]) -> None:
     inventory = vm.user_cli("installed", "flatpak")["results"]
     native.require(inventory["total"] == len(inventory["packages"]) == 1 and not inventory["failures"],
                    "Expected exactly one installed application per scope.")
@@ -144,7 +158,17 @@ def check_installed_scope(scope: str, before: str, latest: str) -> None:
     native.require(item.get("id") == worker.APP[4:] and item.get("scope") == scope
                    and item.get("origin") == worker.REMOTE and item.get("source") == "flatpak",
                    "Inventory returned the wrong ref, remote or scope.")
+    declared = flatpak(scope, "info", "--show-runtime", "--", worker.APP)
+    native.require(declared == worker.RUNTIME[8:], "The independent CLI reported an unexpected runtime.")
+    verify_runtime_apps(vm.user_cli("runtime-apps", "flatpak", declared), scope, installed=True)
     verify_info(vm.user_cli("update-info", "flatpak", worker.APP[4:]), before, latest, scope)
+    verify_update(vm.user_cli("updates", "flatpak", "runtime"), *runtime, scope, runtime=True)
+    verify_info(vm.user_cli("update-info", "flatpak", "runtime", worker.RUNTIME[8:]),
+                *runtime, scope, runtime=True)
+    for args in (("runtime", worker.APP[4:]), (worker.RUNTIME[8:],)):
+        result = vm.user_command("/usr/bin/waffle-client", "update-info", "flatpak", *args, ok=False)
+        native.require(result.returncode != 0 and json.loads(result.stdout)["outcome"]["error"]["code"]
+                       == "backend_failure", "The packaged service substituted a different ref kind.")
     pid = int(vm.unit("show", "waffled.service", "-p", "MainPID", "--value").stdout)
     native.require(pid > 1, "Missing packaged read service.")
     parent = vm.delegated_unit(Path(f"/proc/{pid}/cgroup").read_text())
@@ -171,22 +195,29 @@ def run() -> dict:
     for action in ("one", "seed-read-update"):
         vm.user_command("/usr/bin/python", "-I", "/opt/waffle-tests/flatpak_vm_fixture.py", action)
     user = native_commits("user")
+    user_runtime = native_commits("user", worker.RUNTIME)
     print("Checking installed system scope without a configured system remote", flush=True)
     configure("system")
     check_system_scope()
     print("Seeding a separate signed system remote with the same name and app", flush=True)
     seed_system()
     system = native_commits("system")
-    native.require(len(set(user + system)) == 4, "Scope fixtures must have distinct installed and available commits.")
+    system_runtime = native_commits("system", worker.RUNTIME)
+    native.require(len(set(user + system + user_runtime + system_runtime)) == 8,
+                   "Expected distinct app and runtime commits in each scope.")
     print("Inspecting the signed system update with the packaged service", flush=True)
-    check_installed_scope("system", *system)
+    check_installed_scope("system", *system, system_runtime)
     print("Inspecting the signed user update with the packaged service", flush=True)
     configure("user")
-    check_installed_scope("user", *user)
-    native.require(native_commits("user") == user and native_commits("system") == system,
+    check_installed_scope("user", *user, user_runtime)
+    native.require(native_commits("user") == user and native_commits("system") == system
+                   and native_commits("user", worker.RUNTIME) == user_runtime
+                   and native_commits("system", worker.RUNTIME) == system_runtime,
                    "Read-only queries changed commit identities.")
     return {"configured_remote": worker.REMOTE, "installed_user_apps": 1, "installed_system_apps": 1,
-            "distinct_signed_catalogs": True, "distinct_commits": 4,
+            "distinct_signed_catalogs": True, "distinct_commits": 8,
+            "runtime_updates_per_scope": 1, "cross_kind_lookup": "refused",
+            "direct_runtime_apps_per_scope": 1, "runtime_apps_in_empty_system_scope": 0,
             "system_remote_missing": "refused", "matched_full_commits": True, "server_stopped": True,
             "exact_comparison": True, "cross_scope_lookup": "refused",
             "delegated_flatpak_seen": True, "children_removed": True, "commits_unchanged": True,

@@ -48,6 +48,18 @@ pub enum Operation {
         /// Application/architecture/branch. Scope and remote are fixed by the daemon.
         id: String,
     },
+    /// Read runtime updates from the same configured installation and remote.
+    FlatpakRuntimeUpdates {},
+    /// Compare a single deployed runtime with its cached catalog entry.
+    FlatpakRuntimeUpdateInfo {
+        /// Runtime/architecture/branch, without the runtime/ prefix.
+        id: String,
+    },
+    /// List installed applications declaring this runtime in the configured scope.
+    FlatpakRuntimeApps {
+        /// Exact runtime name/architecture/branch.
+        id: String,
+    },
     /// Resolve a full system upgrade against existing Arch package data.
     UpgradePreview {},
     /// Search configured package sources.
@@ -81,7 +93,9 @@ impl Request {
         match &self.operation {
             Operation::Search { query } => query.validate(),
             Operation::Metadata { source, id } => validate_id(*source, id),
-            Operation::FlatpakUpdateInfo { id } => validate_id(PackageSource::Flatpak, id),
+            Operation::FlatpakUpdateInfo { id }
+            | Operation::FlatpakRuntimeUpdateInfo { id }
+            | Operation::FlatpakRuntimeApps { id } => validate_id(PackageSource::Flatpak, id),
             Operation::Installed { query } => query.validate(),
             _ => Ok(()),
         }
@@ -210,6 +224,21 @@ pub enum Data {
     FlatpakUpdateInfo {
         /// Both commit IDs are complete and may be equal.
         info: FlatpakUpdateInfo,
+    },
+    /// Runtime candidates are separate from application results.
+    FlatpakRuntimeUpdates {
+        /// Display-only runtime commit prefixes, scope and remote.
+        results: FlatpakUpdates,
+    },
+    /// Full commit identities of one installed runtime and its catalog entry.
+    FlatpakRuntimeUpdateInfo {
+        /// Both IDs are complete and may be equal.
+        info: FlatpakUpdateInfo,
+    },
+    /// Local applications declaring the requested runtime.
+    FlatpakRuntimeApps {
+        /// Bounded list of exact app identifiers and the inspected scope.
+        results: packages::FlatpakRuntimeApps,
     },
     /// Update candidates found without refreshing any repository.
     Updates {

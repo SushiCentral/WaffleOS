@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Read-only package engine. No transaction or elevation entry point exists.
+mod flatpak_runtime_apps;
 mod flatpak_updates;
 pub mod process;
 mod providers;
@@ -8,14 +9,42 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio::sync::Semaphore;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{
-    FlatpakUpdateInfo, FlatpakUpdates, InstalledPackage, InstalledQuery, InstalledResults,
-    MAX_PACKAGE_UPDATES, MAX_SEARCH_RESULTS, MAX_UPGRADE_PREVIEW_ITEMS, PackageCandidate,
-    PackageQuery, PackageSource, PackageUpdate, PackageUpdates, ProviderFailure, SearchResults,
-    UpgradePreview, valid_package_update, validate_candidate, validate_id, validate_installed,
-    validate_upgrade_preview,
+    FlatpakRuntimeApps, FlatpakUpdateInfo, FlatpakUpdates, InstalledPackage, InstalledQuery,
+    InstalledResults, MAX_PACKAGE_UPDATES, MAX_SEARCH_RESULTS, MAX_UPGRADE_PREVIEW_ITEMS,
+    PackageCandidate, PackageQuery, PackageSource, PackageUpdate, PackageUpdates, ProviderFailure,
+    SearchResults, UpgradePreview, valid_package_update, validate_candidate, validate_id,
+    validate_installed, validate_upgrade_preview,
 };
 
 pub use providers::NativeProvider;
+
+/// The daemon selects one ref kind per operation. It is never a command string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(target_os = "linux", serde(rename_all = "snake_case"))]
+pub enum FlatpakKind {
+    /// A desktop application.
+    App,
+    /// A runtime, including installed extensions reported by Flatpak.
+    Runtime,
+}
+
+impl FlatpakKind {
+    /// Prefix used in a fully qualified Flatpak ref.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::App => "app/",
+            Self::Runtime => "runtime/",
+        }
+    }
+
+    fn filter(self) -> &'static str {
+        match self {
+            Self::App => "--app",
+            Self::Runtime => "--runtime",
+        }
+    }
+}
 
 /// Object-safe asynchronous boundary used by real and fixture providers.
 pub type Task<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
@@ -36,12 +65,20 @@ pub trait Provider: Send + Sync {
     fn updates(&self) -> Task<'_, Vec<PackageUpdate>> {
         Box::pin(async { Err(unavailable()) })
     }
-    /// Compare installed and catalog commits for a single deployed app.
-    fn flatpak_update_info<'a>(&'a self, _id: &'a str) -> Task<'a, FlatpakUpdateInfo> {
+    /// Read direct app declarations from the local Flatpak inventory.
+    fn flatpak_runtime_apps<'a>(&'a self, _id: &'a str) -> Task<'a, FlatpakRuntimeApps> {
         Box::pin(async { Err(unavailable()) })
     }
-    /// Read app update candidates from a configured remote. No inventory-only fallback.
-    fn flatpak_updates(&self) -> Task<'_, FlatpakUpdates> {
+    /// Compare installed and catalog commits for a single deployed ref.
+    fn flatpak_update_info<'a>(
+        &'a self,
+        _kind: FlatpakKind,
+        _id: &'a str,
+    ) -> Task<'a, FlatpakUpdateInfo> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// Read app or runtime update candidates from a configured remote. No inventory-only fallback.
+    fn flatpak_updates(&self, _kind: FlatpakKind) -> Task<'_, FlatpakUpdates> {
         Box::pin(async { Err(unavailable()) })
     }
     /// Resolve a complete read-only upgrade plan from existing local metadata.

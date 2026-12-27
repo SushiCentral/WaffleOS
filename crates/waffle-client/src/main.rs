@@ -21,6 +21,21 @@ fn parse(args: &[String]) -> Result<Operation> {
         [command, source] if command == "updates" && source == "flatpak" => {
             Ok(Operation::FlatpakUpdates {})
         }
+        [command, source, kind]
+            if command == "updates" && source == "flatpak" && kind == "runtime" =>
+        {
+            Ok(Operation::FlatpakRuntimeUpdates {})
+        }
+        [command, source, kind, id]
+            if command == "update-info" && source == "flatpak" && kind == "runtime" =>
+        {
+            waffle_system_api::packages::validate_id(PackageSource::Flatpak, id)?;
+            Ok(Operation::FlatpakRuntimeUpdateInfo { id: id.clone() })
+        }
+        [command, source, id] if command == "runtime-apps" && source == "flatpak" => {
+            waffle_system_api::packages::validate_id(PackageSource::Flatpak, id)?;
+            Ok(Operation::FlatpakRuntimeApps { id: id.clone() })
+        }
         [command, selected, id] if command == "update-info" && selected == "flatpak" => {
             waffle_system_api::packages::validate_id(PackageSource::Flatpak, id)?;
             Ok(Operation::FlatpakUpdateInfo { id: id.clone() })
@@ -72,7 +87,7 @@ fn parse(args: &[String]) -> Result<Operation> {
 fn usage() -> WaffleError {
     WaffleError::new(
         ErrorCode::InvalidInput,
-        "Usage: waffle-client health | system-info | updates [flatpak] | update-info flatpak ID | upgrade-preview | search [system|flatpak] TEXT | metadata system|flatpak ID | installed [all|system|flatpak [OFFSET]]",
+        "Usage: waffle-client health | system-info | updates [flatpak [runtime]] | update-info flatpak [runtime] ID | runtime-apps flatpak ID | upgrade-preview | search [system|flatpak] TEXT | metadata system|flatpak ID | installed [all|system|flatpak [OFFSET]]",
     )
 }
 
@@ -177,6 +192,56 @@ mod tests {
         let mut args = query("flatpak", id);
         args.push("--user".into());
         assert!(parse(&args).is_err());
+    }
+
+    #[test]
+    fn runtime_reads_require_a_fixed_kind_and_complete_identifier() {
+        let id = "org.example.Platform/x86_64/1";
+        let args = |line: &str| {
+            line.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert!(matches!(
+            parse(&args("updates flatpak runtime")),
+            Ok(Operation::FlatpakRuntimeUpdates {})
+        ));
+        assert!(
+            matches!(parse(&args(&format!("update-info flatpak runtime {id}"))),
+            Ok(Operation::FlatpakRuntimeUpdateInfo { id: value }) if value == id)
+        );
+        for line in [
+            "updates runtime",
+            "updates flatpak runtime --user",
+            "updates system runtime",
+            "update-info flatpak runtime",
+            "update-info flatpak runtime runtime/org.example.Platform/x86_64/1",
+            "update-info flatpak runtime --apply",
+            "update-info flatpak runtime org.example.Platform/x86_64/1 other",
+        ] {
+            assert!(parse(&args(line)).is_err());
+        }
+    }
+
+    #[test]
+    fn runtime_apps_only_accepts_a_single_flatpak_runtime_id() {
+        let id = "org.example.Platform/x86_64/1";
+        let read =
+            |source: &str, value: &str| vec!["runtime-apps".into(), source.into(), value.into()];
+        assert!(
+            matches!(parse(&read("flatpak",id)), Ok(Operation::FlatpakRuntimeApps { id: value }) if value == id)
+        );
+        for (source, value) in [
+            ("system", id),
+            ("flatpak", "--help"),
+            ("flatpak", "org.example.Platform"),
+            ("flatpak", "runtime/org.example.Platform/x86_64/1"),
+        ] {
+            assert!(parse(&read(source, value)).is_err());
+        }
+        let mut extra = read("flatpak", id);
+        extra.push("--user".into());
+        assert!(parse(&extra).is_err());
     }
 
     #[test]
