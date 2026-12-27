@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Structural checks for the guest-only polkit test. Never contact a live bus."""
 import sys
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -48,6 +49,60 @@ class PolkitSafetyTests(unittest.TestCase):
                 with self.assertRaises(vm.native.ValidationError):
                     vm.outer(**{"archive": None, "polkit_upgrade": True, **kwargs})
             mkdir.assert_not_called()
+
+    def test_positive_policy_result_is_not_sufficient_evidence(self):
+        report = {
+            "subject": "system-bus-unique-name",
+            "decisions": ["denied", "cancelled", "dismissed", "allowed", "allowed"],
+            "denial_and_cancellation_unchanged": True,
+            "refusals": ["root", "other-user", "same-uid-other-connection", "duplicate",
+                         "wrong-signature", "unknown-method", "altered-plan",
+                         "signed-repository-change", "cancelled", "replay"],
+            "disconnect": "discarded",
+            "after_grant": {"changed_signed_database": "stale", "commits": 0, "replay": "unknown"},
+            "overlapping_reviews": {"connections": 2, "commits": 1, "policy_checks": 1,
+                                    "second": "stale", "replay": "unknown"},
+            "commits": 1, "package": "waffle-upgrade-fixture", "installed": "2.0-1",
+            "journal": "committed", "challenge": "process-scoped-agent-dismissed",
+            "interactive_authentication": False, "credentials_requested": False,
+        }
+        vm.check_polkit_evidence(report)
+        for name in report:
+            with self.subTest(missing=name), self.assertRaises(vm.native.ValidationError):
+                vm.check_polkit_evidence({k: v for k, v in report.items() if k != name})
+        for field, value in (
+            ("commits", True), ("credentials_requested", 0), ("decisions", report["decisions"][:-1]),
+            ("after_grant", dict(report["after_grant"], commits=False)),
+            ("overlapping_reviews", dict(report["overlapping_reviews"], policy_checks=2)),
+        ):
+            with self.subTest(field=field), self.assertRaises(vm.native.ValidationError):
+                vm.check_polkit_evidence({**report, field: value})
+
+    def test_drift_restores_both_signed_databases_even_when_client_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            fixture = SimpleNamespace(BASE=base, REPO=base / "repo", REPOSITORY="signed",
+                                      DBPATH=base / "db", require=self.assertTrue)
+            targets = []
+            for directory in (fixture.REPO, fixture.DBPATH / "sync"):
+                directory.mkdir(parents=True)
+                for name in ("signed.db", "signed.db.sig"):
+                    path = directory / name
+                    path.write_bytes(str(len(targets)).encode("ascii"))
+                    targets.append(path)
+
+            def change(version):
+                for path in targets:
+                    path.write_bytes(version.encode("ascii"))
+
+            fixture.write_repo_database = change
+            fixture.snapshot = lambda _: [path.read_bytes() for path in targets]
+            before = fixture.snapshot(None)
+            with self.assertRaisesRegex(RuntimeError, "client"):
+                with guest.changed_repository(fixture, {"3.0-1": ()}):
+                    self.assertEqual(fixture.snapshot(None), [b"3.0-1"] * 4)
+                    raise RuntimeError("client")
+            self.assertEqual(fixture.snapshot(None), before)
 
     def test_methods_take_only_a_review_and_displayed_plan(self):
         root = ElementTree.fromstring(guest.METHODS)

@@ -7,6 +7,7 @@ The public package never includes this program, its policy or its test helper.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 import json
 import os
@@ -128,6 +129,7 @@ class Service:
         self.cancel_next_check = False  # Driven solely by the guest test controller.
         self.challenge_next_check = False
         self.disconnected = threading.Event()
+        self.after_grant = None  # Internal test hook only, never supplied by a caller.
         node = Gio.DBusNodeInfo.new_for_xml(METHODS)
         self.registration = self.bus.register_object(OBJECT, node.interfaces[0], self.dispatch)
         self.subscription = self.bus.signal_subscribe(
@@ -189,6 +191,9 @@ class Service:
             raise Refusal("Unavailable")
         allowed = authorization_granted(result)
         self.decisions.append((review.uid, "allowed" if allowed else "denied"))
+        if allowed and self.after_grant is not None:
+            after_grant, self.after_grant = self.after_grant, None
+            after_grant()
         return allowed
 
     def commit(self, plan):
@@ -286,8 +291,20 @@ def client(case):
             if sys.stdin.readline(16) != "continue\n":
                 raise RuntimeError("Missing fixture signal")
             call(bus, "Apply", "(ss)", args, refusal=ERROR + "Stale")
+        elif case == "drift-after-grant":
+            call(bus, "Apply", "(ss)", args, refusal=ERROR + "Stale")
         elif case == "approve":
-            call(bus, "Apply", "(ss)", args)
+            # Both connections review the same state before the first commits.
+            other = connect()
+            try:
+                pending = call(other, "Prepare")
+                if pending[0] == token or pending[1] != plan:
+                    raise RuntimeError("Expected distinct tokens for the same plan")
+                call(bus, "Apply", "(ss)", args)
+                call(other, "Apply", "(ss)", pending, refusal=ERROR + "Stale")
+                call(other, "Apply", "(ss)", pending, refusal=ERROR + "Unknown")
+            finally:
+                other.close_sync(None)
         else:
             raise RuntimeError("Unknown test")
         call(bus, "Apply", "(ss)", args, refusal=ERROR + "Unknown")
@@ -299,13 +316,29 @@ def client_command(case):
     return ["/usr/bin/python", "-I", str(HERE / "validate_polkit_guest.py"), "--client", case]
 
 
-def test_drift(fixture, packages):
-    """Change the signed repository after Prepare, leaving the cached plan untouched."""
-    import selectors
+@contextmanager
+def changed_repository(fixture, packages):
+    """Keep both signed databases changed through refusal and replay."""
     db = fixture.REPOSITORY + ".db"
     targets = [directory / (db + suffix) for directory in (fixture.REPO, fixture.DBPATH / "sync")
                for suffix in ("", ".sig")]
     originals = {path: path.read_bytes() for path in targets}
+    try:
+        fixture.write_repo_database("3.0-1", *packages["3.0-1"])
+        fixture.require(all(path.read_bytes() != data for path, data in originals.items()),
+                        "The signed repository did not change.")
+        changed = fixture.snapshot((fixture.BASE,))
+        yield
+        fixture.require(changed == fixture.snapshot((fixture.BASE,)),
+                        "Refusing a stale plan changed the fixture.")
+    finally:
+        for path, contents in originals.items():
+            path.write_bytes(contents)
+
+
+def test_drift(fixture, packages):
+    """Change the signed repository after Prepare, leaving the cached plan untouched."""
+    import selectors
     with subprocess.Popen(["/usr/bin/runuser", "-u", "waffle", "--", *client_command("drift")],
                           env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
@@ -314,18 +347,14 @@ def test_drift(fixture, packages):
                 selector.register(child.stdout, selectors.EVENT_READ)
                 fixture.require(selector.select(80) and child.stdout.readline(16) == b"prepared\n",
                                 "Guest did not receive a reviewed plan.")
-            fixture.write_repo_database("3.0-1", *packages["3.0-1"])
-            changed = fixture.snapshot((fixture.BASE,))
-            out, err = child.communicate(b"continue\n", timeout=120)
-            fixture.require(child.returncode == 0 and not out and not err
-                            and changed == fixture.snapshot((fixture.BASE,)),
-                            "Signed repository change was not refused cleanly.")
+            with changed_repository(fixture, packages):
+                out, err = child.communicate(b"continue\n", timeout=120)
+                fixture.require(child.returncode == 0 and not out and not err,
+                                "Signed repository change was not refused cleanly.")
         finally:
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=5)
-            for path, contents in originals.items():
-                path.write_bytes(contents)
 
 
 def exercise(service, fixture, packages):
@@ -341,7 +370,7 @@ def exercise(service, fixture, packages):
             reason = result.stderr.decode("ascii", "replace").strip()
             reason = reason if reason in reasons else "client"
             raise fixture.ValidationError(f"Polkit case {case} failed ({reason}).")
-        if case != "approve":
+        if case not in ("approve", "drift-after-grant"):
             fixture.require(before == fixture.snapshot((fixture.BASE,)) and not service.commits,
                             f"Polkit case {case} unexpectedly changed state.")
 
@@ -362,6 +391,16 @@ def exercise(service, fixture, packages):
     attempt("dismiss")
     expected = [(10002, "denied"), (10001, "cancelled"), (10001, "dismissed")]
     fixture.require(service.decisions == expected, "No dismissed authorization challenge was observed.")
+    # The dispatcher changes signed metadata only after the authority returns
+    # YES. Keep it changed until the synchronous client has also tested replay.
+    with ExitStack() as stack:
+        service.after_grant = lambda: stack.enter_context(changed_repository(fixture, packages))
+        attempt("drift-after-grant")
+        fixture.require(service.after_grant is None, "No live policy grant was revalidated.")
+    expected.append((10001, "allowed"))
+    fixture.require(service.decisions == expected and not service.commits
+                    and before == fixture.snapshot((fixture.BASE,)),
+                    "A positive policy result bypassed plan revalidation.")
     attempt("approve")
     fixture.require(service.decisions == expected + [(10001, "allowed")]
                     and service.commits == 1 and fixture.package_query() == "2.0-1"
@@ -376,6 +415,9 @@ def exercise(service, fixture, packages):
         "refusals": ["root", "other-user", "same-uid-other-connection", "duplicate", "wrong-signature",
                      "unknown-method", "altered-plan", "signed-repository-change", "cancelled", "replay"],
         "disconnect": "discarded",
+        "after_grant": {"changed_signed_database": "stale", "commits": 0, "replay": "unknown"},
+        "overlapping_reviews": {"connections": 2, "commits": 1, "policy_checks": 1,
+                                "second": "stale", "replay": "unknown"},
         "commits": service.commits,
         "package": fixture.PACKAGE,
         "installed": "2.0-1",
@@ -413,6 +455,7 @@ def guest():
                 future.add_done_callback(lambda _: GLib.idle_add(loop.quit))
                 loop.run()
                 report["observations"] = future.result()
+                vm.check_polkit_evidence(report["observations"])
         finally:
             service.close()
         report["status"] = "passed"

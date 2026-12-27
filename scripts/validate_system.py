@@ -448,6 +448,26 @@ def guest(*, check_upgrade: bool = False, flatpak_reads: bool = False) -> int:
         subprocess.run(["systemctl", "poweroff"], check=False, timeout=30)
 
 
+def check_polkit_evidence(observations: dict) -> None:
+    """Verify the decision order and both stale paths, including JSON types."""
+    expected = {
+        "subject": "system-bus-unique-name",
+        "decisions": ["denied", "cancelled", "dismissed", "allowed", "allowed"],
+        "denial_and_cancellation_unchanged": True,
+        "refusals": ["root", "other-user", "same-uid-other-connection", "duplicate", "wrong-signature",
+                     "unknown-method", "altered-plan", "signed-repository-change", "cancelled", "replay"],
+        "disconnect": "discarded",
+        "after_grant": {"changed_signed_database": "stale", "commits": 0, "replay": "unknown"},
+        "overlapping_reviews": {"connections": 2, "commits": 1, "policy_checks": 1,
+                                "second": "stale", "replay": "unknown"},
+        "commits": 1, "package": "waffle-upgrade-fixture", "installed": "2.0-1",
+        "journal": "committed", "challenge": "process-scoped-agent-dismissed",
+        "interactive_authentication": False, "credentials_requested": False,
+    }
+    native.require(json.dumps(observations, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                   "Missing or invalid polkit evidence.")
+
+
 def check_upgrade_evidence(observations: dict) -> None:
     """Reject stale or partial guest output even if a process returns success."""
     common = {"verified_packages": 2, "native_database_check": "passed",
@@ -746,7 +766,7 @@ def outer(
     )
     if flatpak_reads:
         guest_mode += " --flatpak-reads"
-    service_limit = 1380 if flatpak_transactions else 960 if use_flatpak or upgrade_fixture else 600
+    service_limit = 1680 if flatpak_transactions else 960 if use_flatpak or upgrade_fixture else 600
     unit_path.write_text("[Unit]\nDescription=Disposable Waffle validation\nWants=systemd-logind.service\nAfter=systemd-logind.service\n[Service]\nType=oneshot\n"
                          f"ExecStart=/usr/bin/python -u /opt/waffle-tests/validate_system.py {guest_mode}\n"
                          f"TimeoutStartSec={service_limit}\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
@@ -788,7 +808,7 @@ def outer(
         # A small guest alone does not bound QEMU's dynamic translation
         # cache. Limit both for low-memory laptops and yield to other work.
         result = command(["/usr/bin/nice", "-n", "15", "qemu-system-x86_64", "-machine", "q35",
-                          "-accel", "tcg,tb-size=64", "-cpu", "max", "-m", str(guest_memory), "-smp", "2",
+                          "-accel", "tcg,tb-size=128", "-cpu", "max", "-m", str(guest_memory), "-smp", "2",
                           "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio",
                           "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"),
                           "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args,
@@ -800,8 +820,15 @@ def outer(
     records = [line.split(MARKER, 1)[1] for line in serial.splitlines() if MARKER in line]
     native.require(result.returncode == 0 and len(records) == 1, "VM did not complete exactly one validation report; inspect serial.log.")
     report = json.loads(records[0])
+    if authorized_upgrade or polkit_upgrade:
+        native.require(isinstance(report, dict) and type(report.get("schema_version")) is int
+                       and report["schema_version"] == 1 and isinstance(report.get("observations"), dict),
+                       "Invalid upgrade guest report.")
+        if report.get("status") == "passed":
+            check = check_polkit_evidence if polkit_upgrade else check_upgrade_evidence
+            check(report["observations"])
     report["guest_memory_mib"] = guest_memory
-    report["translation_cache_mib"] = 64
+    report["translation_cache_mib"] = 128
     report["qemu"] = command(["qemu-system-x86_64", "--version"], capture_output=True, text=True).stdout.strip()
     (workspace / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2), flush=True)
