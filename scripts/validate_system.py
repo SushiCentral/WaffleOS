@@ -567,6 +567,13 @@ def backend_cgroup_guest() -> int:
         subprocess.run(["systemctl", "poweroff"], check=False, timeout=30)
 
 
+def guest_memory_mib() -> int:
+    """Parse a bounded numeric setting without accepting extra QEMU arguments."""
+    memory = os.environ.get("WAFFLE_TEST_VM_MEMORY_MIB", "1024")
+    native.require(memory in {"512", "640", "768", "896", "1024"}, "Unsupported VM memory setting.")
+    return int(memory)
+
+
 def outer(
     archive: Path | None,
     upgrade: Path | None = None,
@@ -578,8 +585,7 @@ def outer(
     flatpak_reads: bool = False,
 ) -> int:
     require_container()
-    guest_memory = os.environ.get("WAFFLE_TEST_VM_MEMORY_MIB", "1024")
-    native.require(guest_memory in {"768", "896", "1024"}, "Unsupported VM memory setting.")
+    guest_memory = guest_memory_mib()
     special = sum((authorized_upgrade, polkit_upgrade, backend_cgroup, flatpak_transactions))
     native.require(special <= 1, "Select only one special VM fixture.")
     native.require(not flatpak_reads or (archive is not None and not special),
@@ -771,12 +777,23 @@ def outer(
     if flatpak_reads:
         kernel_args += " waffle.flatpak-reads=1"
     with (workspace / "serial.log").open("wb") as log:
-        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", guest_memory, "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=1200 if use_flatpak or upgrade_fixture else 900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
+        # A small guest alone does not bound QEMU's dynamic translation
+        # cache. Limit both for low-memory laptops and yield to other work.
+        result = command(["/usr/bin/nice", "-n", "15", "qemu-system-x86_64", "-machine", "q35",
+                          "-accel", "tcg,tb-size=64", "-cpu", "max", "-m", str(guest_memory), "-smp", "2",
+                          "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio",
+                          "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"),
+                          "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args,
+                          "-drive", f"file={disk},format=raw,if=virtio"],
+                         timeout=1200 if use_flatpak or upgrade_fixture else 900,
+                         user=10001, group=10001, extra_groups=[], stdout=log,
+                         stderr=subprocess.STDOUT, ok=False)
     serial = (workspace / "serial.log").read_text(errors="replace")
     records = [line.split(MARKER, 1)[1] for line in serial.splitlines() if MARKER in line]
     native.require(result.returncode == 0 and len(records) == 1, "VM did not complete exactly one validation report; inspect serial.log.")
     report = json.loads(records[0])
-    report["guest_memory_mib"] = int(guest_memory)
+    report["guest_memory_mib"] = guest_memory
+    report["translation_cache_mib"] = 64
     report["qemu"] = command(["qemu-system-x86_64", "--version"], capture_output=True, text=True).stdout.strip()
     (workspace / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2), flush=True)

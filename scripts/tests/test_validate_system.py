@@ -15,8 +15,15 @@ spec.loader.exec_module(validation)
 
 
 class SystemRunnerSafetyTests(unittest.TestCase):
+    def test_guest_memory_allows_only_the_bounded_sizes(self):
+        with patch.dict(validation.os.environ, {}, clear=True):
+            self.assertEqual(validation.guest_memory_mib(), 1024)
+            for size in (512, 640, 768, 896, 1024):
+                validation.os.environ["WAFFLE_TEST_VM_MEMORY_MIB"] = str(size)
+                self.assertEqual(validation.guest_memory_mib(), size)
+
     def test_unknown_memory_setting_refused_before_provisioning(self):
-        for value in ("0", "4096", "768M", "896 ", "1024 -smp 8"):
+        for value in ("0", "511", "513", "4096", "768M", "896 ", "1024 -smp 8"):
             with patch.object(validation, "require_container"), patch.object(validation.Path, "mkdir") as mkdir, \
                     patch.dict(validation.os.environ, {"WAFFLE_TEST_VM_MEMORY_MIB": value}):
                 with self.assertRaisesRegex(validation.native.ValidationError, "memory"):

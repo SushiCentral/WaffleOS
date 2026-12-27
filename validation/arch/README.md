@@ -9,9 +9,10 @@ See [Testing](../../docs/TESTING.md) for dated results, including the
 
 ## Keeping local runs small
 
-For the QEMU jobs, `WAFFLE_TEST_VM_MEMORY_MIB` accepts `768`, `896`
+For the QEMU jobs, `WAFFLE_TEST_VM_MEMORY_MIB` accepts `512`, `640`, `768`, `896`
 or the default `1024`. Pass this variable to the test container before
-starting the runner. This limit controls guest RAM. QEMU, image preparation
+starting the runner. This limit controls guest RAM. QEMU runs at reduced
+scheduling priority with a 64 MiB translation cache. QEMU, image preparation
 and the compiler also use memory outside the guest. Run one job at a time
 on a laptop and check available RAM before booting another guest.
 
