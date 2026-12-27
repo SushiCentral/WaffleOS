@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Isolated one-request-per-connection transport for the guest test client.
-use super::protocol::{Command, Failure, Reply, Request, VERSION, authorized, dispatch};
+use super::protocol::{
+    Command, Failure, MAX_REQUEST_BYTES, Reply, Request, VERSION, authorized, dispatch,
+};
 use nix::unistd::{getegid, geteuid, getgid, getuid};
 use std::{
     fs, io,
@@ -18,10 +20,7 @@ use tokio::{
     sync::oneshot,
     task::{JoinHandle, JoinSet},
 };
-use waffle_system_api::{
-    MAX_REQUEST_BYTES,
-    framing::{read_frame, write_frame},
-};
+use waffle_system_api::framing::{read_frame, write_frame};
 use waffle_transactions::{
     Coordinator, Intent, Observation, Progress, Record, State, TransactionId,
 };
@@ -197,8 +196,17 @@ impl Client {
         self.call(Command::Execute { id, revision }).await
     }
 
-    pub async fn approve(&self, id: TransactionId, revision: u64) -> Result<Record, Failure> {
-        self.call(Command::Approve { id, revision }).await
+    pub async fn approve(&self, displayed: &Record) -> Result<Record, Failure> {
+        let reviewed = displayed.review()?;
+        let approved = self
+            .call(Command::Approve {
+                reviewed: Box::new(reviewed.clone()),
+            })
+            .await?;
+        if approved.state != State::Approved || approved.review()? != reviewed {
+            return Err(Failure::Transport);
+        }
+        Ok(approved)
     }
 
     pub async fn inspect(&self, id: TransactionId) -> Result<(Record, Vec<Observation>), Failure> {

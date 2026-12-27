@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::{
-    protocol::{Command, Failure, Reply, Request, VERSION, dispatch},
+    protocol::{Command, Failure, MAX_REQUEST_BYTES, Reply, Request, VERSION, dispatch},
     transport::TestServer,
 };
 use nix::unistd::geteuid;
@@ -14,7 +14,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
 };
-use waffle_system_api::{MAX_REQUEST_BYTES, framing::read_frame};
+use waffle_system_api::framing::read_frame;
 use waffle_transactions::{
     ApplyOutcome, Backend, Coordinator, Error, Intent, Plan, Record, Task, TransactionId,
     journal::Journal,
@@ -64,16 +64,18 @@ async fn malformed_wrong_version_and_forged_fields_fail_closed() -> waffle_trans
 {
     let service = service()?;
     for message in [
-        r#"{"version":1,"sequence":9,"uid":10001,"command":{"operation":"status","id":1}}"#,
-        r#"{"version":1,"sequence":9,"command":{"operation":"apply","plan":{}}}"#,
-        r#"{"version":1,"sequence":9,"command":{"operation":"prepare_repair","id":1,"key":"k","plan":{}}}"#,
-        r#"{"version":1,"sequence":9,"command":{"operation":"prepare_repair","id":1,"key":"k","approved":true}}"#,
-        r#"{"version":1,"sequence":9,"command":{"operation":"prepare_repair","id":1,"key":"k","repair_of":2}}"#,
-        r#"{"version":1,"sequence":9,"command":{"operation":"execute","id":9,"revision":1,"approved":true}}"#,
-        r#"{"version":1,"sequence":9,"command":{"operation":"reconcile","id":1,"effect":"applied"}}"#,
-        r#"{"version":1,"sequence":9,"command":{"operation":"inspect","id":1,"observations":[]}}"#,
-        r#"{"version":1,"sequence":9,"command":{"operation":"status","id":1,"id":2}}"#,
-        r#"{"version":1,"sequence":9,"command":{"operation":"status","id":-2}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"approve","id":1,"revision":1}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"approve","reviewed":{},"approved":true}}"#,
+        r#"{"version":2,"sequence":9,"uid":10001,"command":{"operation":"status","id":1}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"apply","plan":{}}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"prepare_repair","id":1,"key":"k","plan":{}}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"prepare_repair","id":1,"key":"k","approved":true}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"prepare_repair","id":1,"key":"k","repair_of":2}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"execute","id":9,"revision":1,"approved":true}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"reconcile","id":1,"effect":"applied"}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"inspect","id":1,"observations":[]}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"status","id":1,"id":2}}"#,
+        r#"{"version":2,"sequence":9,"command":{"operation":"status","id":-2}}"#,
     ] {
         let reply = dispatch(&service, 10001, Some(10001), message.as_bytes()).await;
         assert_eq!(reply.result, Err(Failure::Malformed));

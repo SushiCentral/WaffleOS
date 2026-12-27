@@ -130,10 +130,12 @@ def keyfile_bytes(path: Path) -> bytes:
 def permission_lines(metadata, reference: str) -> list[str]:
     """Reject unknown groups and keys instead of hiding unsupported privileges."""
     require(metadata is not None, "Metadata unavailable.")
+    require(reference in (APP, RUNTIME), "Unexpected metadata reference.")
     kind = "Application" if reference == APP else "Runtime"
     groups = metadata.get_groups()[0]
     require(kind in groups and len(set(groups)) == len(groups)
-            and set(groups) <= {kind, "Context"}, "Unsupported metadata.")
+            and set(groups) <= ({kind, "Context", "Session Bus Policy"} if reference == APP else {kind}),
+            "Unsupported metadata.")
     expected = {"name": reference.split("/")[1], "runtime": RUNTIME[8:],
                 "sdk": "org.example.Sdk/x86_64/1"}
     if reference == APP:
@@ -144,13 +146,21 @@ def permission_lines(metadata, reference: str) -> list[str]:
             "Unexpected application or runtime metadata.")
     permissions = []
     if "Context" in groups:
-        require(reference == APP, "Unexpected runtime permissions.")
-        for key in metadata.get_keys("Context")[0]:
-            supported = {"shared": {"ipc", "network"}, "sockets": {"wayland"}}
+        supported = {"shared": {"ipc", "network"}, "sockets": {"wayland"},
+                     "filesystems": {"xdg-download:ro"}}
+        context_keys = metadata.get_keys("Context")[0]
+        require(len(context_keys) == len(set(context_keys)), "Duplicate context field.")
+        for key in context_keys:
             require(key in supported, "Unsupported context entry.")
             values = metadata.get_string_list("Context", key)
             require(values and set(values) <= supported[key], "Unsupported permission.")
             permissions.extend(f"Context.{key}={value}" for value in values)
+    if "Session Bus Policy" in groups:
+        bus_keys = metadata.get_keys("Session Bus Policy")[0]
+        require(list(bus_keys) == ["org.freedesktop.Notifications"]
+                and metadata.get_value("Session Bus Policy", bus_keys[0]) == "talk",
+                "Unsupported session bus policy.")
+        permissions.append("Session Bus Policy.org.freedesktop.Notifications=talk")
     require(len(set(permissions)) == len(permissions), "Duplicate permission.")
     return sorted(permissions)
 
@@ -236,7 +246,14 @@ class Adapter:
                 and settings.get_boolean(group, "gpg-verify-summary")
                 and sorted(settings.get_keys(group)[0]) == ["gpg-verify", "gpg-verify-summary", "url"]
                 and set(settings.get_groups()[0]) == {"core", group}, "Unsupported remote settings.")
-        require(not os.path.lexists(DATA / "overrides"), "Overrides are unsupported.")
+        # Neither user nor system overrides can silently alter the review.
+        # Check both the per-app and global cases before planning or recovery.
+        for overrides in (DATA / "overrides", Path("/var/lib/flatpak/overrides")):
+            try:
+                overrides.lstat()
+            except FileNotFoundError:
+                continue
+            raise Refusal("Overrides are unsupported.")
         trusted = keyfile_bytes(DATA / f"repo/{REMOTE}.trustedkeys.gpg")
         trust = sha([hashlib.sha256(item).hexdigest() for item in (config, trusted)])
         require(keyfile_bytes(ROOT / "trusted-state") == trust.encode(), "Trust configuration changed.")

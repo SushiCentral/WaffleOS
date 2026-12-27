@@ -7,7 +7,9 @@ pub mod journal;
 pub mod model;
 mod progress;
 mod repair;
+mod review;
 pub use progress::{Progress, Reporter};
+pub use review::{DownloadSummary, PermissionDelta, Review};
 
 use std::{
     collections::BTreeMap,
@@ -309,10 +311,14 @@ impl Coordinator {
         self.store()?.save(record)
     }
 
-    /// Record explicit product consent to exactly the displayed review revision.
-    pub fn approve(&self, id: TransactionId, revision: u64) -> Result<Record> {
+    /// Compare everything displayed to the caller under the journal mutex.
+    /// Never use a client-supplied plan to build, replace or execute a record.
+    pub fn approve(&self, reviewed: &Review) -> Result<Record> {
         let mut store = self.store()?;
-        let mut record = selected(&store, id, revision)?;
+        let mut record = selected(&store, reviewed.id, reviewed.revision)?;
+        if &record.review()? != reviewed {
+            return Err(Error::Conflict);
+        }
         match record.state {
             State::Approved => return Ok(record),
             State::AwaitingReview => record.state = State::Approved,

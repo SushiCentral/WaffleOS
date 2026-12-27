@@ -199,7 +199,7 @@ async fn settled(coordinator: &Coordinator, id: TransactionId) -> Result<Record>
 }
 async fn approved(coordinator: &Coordinator) -> Result<Record> {
     let record = coordinator.prepare("request-1", intent()).await?;
-    coordinator.approve(record.id, record.revision)
+    coordinator.approve(&record.review()?)
 }
 
 #[tokio::test]
@@ -221,11 +221,16 @@ async fn success_reconnect_and_duplicate_requests_apply_once() -> Result<()> {
         Some(Error::Conflict)
     );
     assert_eq!(
-        coordinator.approve(record.id, 2).err(),
+        coordinator
+            .approve(&crate::Review {
+                revision: 2,
+                ..record.review()?
+            })
+            .err(),
         Some(Error::Conflict)
     );
-    coordinator.approve(record.id, 1)?;
-    let approved = coordinator.approve(record.id, 1)?;
+    coordinator.approve(&record.review()?)?;
+    let approved = coordinator.approve(&record.review()?)?;
     assert_eq!(approved.state, State::Approved);
     coordinator.execute(record.id, 1)?;
     // This clone represents a newly connected client; no request owns the worker.
@@ -307,7 +312,7 @@ async fn plan_changes_in_dependencies_scope_origin_or_commit_require_review() ->
             assert_eq!(changed.state, State::AwaitingReview);
             assert_eq!(changed.revision, 2);
             assert_eq!(
-                coordinator.approve(record.id, 1).err(),
+                coordinator.approve(&record.review()?).err(),
                 Some(Error::Conflict)
             );
             assert_eq!(
@@ -404,7 +409,7 @@ async fn cannot_cancel_after_execution_boundary_or_run_in_parallel() -> Result<(
     let coordinator = Coordinator::open(backend.clone(), Box::new(MemoryJournal::default()))?;
     let first = approved(&coordinator).await?;
     let second = coordinator.prepare("second", intent()).await?;
-    coordinator.approve(second.id, 1)?;
+    coordinator.approve(&second.review()?)?;
     coordinator.execute(first.id, 1)?;
     backend.applying.notified().await;
     assert_eq!(coordinator.status(first.id)?.state, State::Executing);
@@ -986,10 +991,7 @@ async fn swapped_journal_blocks_approval_without_writing_either_file() -> Result
     fs::rename(&path, &saved).map_err(|_| Error::Storage)?;
     fs::write(&path, b"").map_err(|_| Error::Storage)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|_| Error::Storage)?;
-    assert_eq!(
-        service.approve(review.id, review.revision),
-        Err(Error::Storage)
-    );
+    assert_eq!(service.approve(&review.review()?), Err(Error::Storage));
     assert_eq!(service.status(review.id), Err(Error::Storage));
     assert_eq!(
         service.execute(review.id, review.revision),
@@ -1070,3 +1072,6 @@ async fn inspection_is_read_only_and_reconciliation_requires_fresh_complete_evid
 
 #[path = "repair_tests.rs"]
 mod repairs;
+
+#[path = "review_tests.rs"]
+mod review_tests;

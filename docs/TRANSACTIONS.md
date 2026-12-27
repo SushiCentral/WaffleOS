@@ -48,12 +48,20 @@ adapter must demonstrate that property before registration.
 | `prepare(key, intent)` | Resolve without changes, persist an ID and return an unapproved plan. A repeated key/intent returns its existing record; another intent with that key conflicts. |
 | `status(id)` | Return the durable plan, review revision, event number and phase after reconnecting. |
 | `progress(id)` | Return the latest native sample while executing the approved revision. Return no sample before execution, after completion or on restart. |
-| `approve(id, revision)` | Record product consent to exactly the displayed revision. It grants no OS authority. |
+| `approve(review)` | Compare the complete reviewed plan, retry key, ID, revision and repair link against the stored record before recording consent. This grants no OS authority. |
 | `execute(id, revision)` | Require approval, persist validation, then start a coordinator-owned worker. Repeated execution returns that transaction's status. |
 | `inspect(id)` | Compare each approved ref against the installation and return a read-only report. The transaction remains blocked. |
 | `prepare_repair(key, id)` | Request a new review for the missing application in a blocked install. Only the backend can supply the plan. |
 | `reconcile(id)` | Ask the backend to compare the entire installation with the durable plan. Only a conclusive read can end quarantine. |
 | `cancel(id, revision)` | Cancel while awaiting review, approved or validating. Once execution may have started, refuse cancellation. |
+
+The [client review](../crates/waffle-transactions/src/review.rs) shows
+added and removed permissions per ref. The full plan retains unchanged
+permissions. The download subtotal covers known sizes only and lists each
+ref with an unknown size separately. Arithmetic overflow invalidates a plan.
+The client returns the exact record identity and full plan for comparison.
+The coordinator runs its own saved plan and rejects substitutions even on
+approval retries. A summary, an approval flag or a bare revision is insufficient.
 
 IDs derive from persisted history. Retry keys are bounded identifiers, never
 storage paths. A review revision invalidates previous consent; event numbers
@@ -119,7 +127,9 @@ Progress never goes into the journal.
 
 The [experimental client and server](../crates/waffle-transactions/tests/flatpak_vm/transport.rs)
 exchange one bounded, newline-delimited JSON request and reply per Unix
-connection. Requests are limited to 16 KiB and replies to 128 KiB. Both
+connection. The private version 2 request limit is 66 KiB, including room for
+a full 64 KiB plan. Replies are limited to 128 KiB. The public daemon keeps
+its original 16 KiB request limit. Both
 peers check kernel credentials. A 0700 directory contains the 0600 socket.
 The server limits active connections to four and applies a 40-second exchange
 deadline. Closing the connection leaves the coordinator-owned worker running.
@@ -233,8 +243,12 @@ populate internal Flatpak caches. The test checks deployed refs and trust
 configuration. Cache contents can differ between reads.
 
 The test updates the signed repository between review and execution. The
-replacement requests network access. The old revision fails, the new revision
-requires approval and a missing payload produces an uncertain outcome. The
+replacement requests network access, read-only Downloads access and the
+ability to talk to the session notification service. It drops IPC sharing
+and retains Wayland access. The fixture verifies all three additions and
+the removal. Omitting a dependency, the bus permission or a repair link
+prevents approval. The old revision fails, the new revision requires approval
+and a missing payload produces an uncertain outcome. The
 coordinator verifies that the installation still matches its original state
 before admitting a new request. The removal test deliberately fails its last
 journal write. On restart, verification checks the app is absent and that the
@@ -263,11 +277,12 @@ also rejects incomplete, duplicate and out-of-order observations. It never
 stores the snapshot as proof of recovery. Reconciliation performs a fresh
 read and can end quarantine only if every ref matches the same endpoint.
 
-The guest also exercises two out-of-band settings changes. A per-app override
-removes Wayland access without changing the installed commit. While it is
-active the worker refuses execution, inspection and reconciliation. The
-fixture saves the override outside the installation, checks that it is no
-longer active and verifies the old inventory before continuing. Changing
+The guest exercises [Flatpak overrides](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-override)
+at two levels. A per-app override removes Wayland access and a separate
+global override removes IPC sharing. Neither changes the installed commit.
+While either is active the worker refuses execution, inspection and
+reconciliation. The fixture saves each override outside the installation,
+checks that it is no longer active and verifies the old inventory. Changing
 the configured remote title blocks inspection, reconciliation and repair even
 with signatures still enabled. The fixture checks the configuration and keyring
 before restoring its original title settings. Only the disposable test performs

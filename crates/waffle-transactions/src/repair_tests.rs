@@ -52,7 +52,7 @@ async fn repairing_needs_separate_consent_and_reconciliation() -> Result<()> {
         Err(Error::InvalidState)
     );
     assert_eq!(backend.applies.load(Ordering::SeqCst), 1);
-    service.approve(repair.id, repair.revision)?;
+    service.approve(&repair.review()?)?;
     service.execute(repair.id, repair.revision)?;
     let done = settled(&service, repair.id).await?;
     assert_eq!(done.state, State::Succeeded);
@@ -135,7 +135,7 @@ async fn refuse_ambiguous_inventory_or_changed_app_and_dependencies() -> Result<
 async fn restart_revokes_approval_and_cancellation_allows_a_new_review() -> Result<()> {
     let (backend, journal, service, original) = blocked().await?;
     let repair = service.prepare_repair("repair", original.id).await?;
-    service.approve(repair.id, repair.revision)?;
+    service.approve(&repair.review()?)?;
     drop(service);
     let service = Coordinator::open(backend.clone(), Box::new(journal))?;
     let pending = service.status(repair.id)?;
@@ -166,7 +166,7 @@ async fn drift_during_validation_or_execution_never_substitutes_a_repair() -> Re
         *backend.current.lock().map_err(|_| Error::Storage)? = remaining();
         backend.mode.store(10, Ordering::SeqCst);
         let repair = service.prepare_repair(key, original.id).await?;
-        service.approve(repair.id, repair.revision)?;
+        service.approve(&repair.review()?)?;
         backend.mode.store(mode, Ordering::SeqCst);
         if mode == 10 {
             backend.current.lock().map_err(|_| Error::Storage)?.basis = "cache-changed".into();
@@ -186,7 +186,7 @@ async fn drift_during_validation_or_execution_never_substitutes_a_repair() -> Re
 async fn uncertain_child_is_reconciled_first_and_cannot_have_a_child() -> Result<()> {
     let (backend, journal, service, original) = blocked().await?;
     let repair = service.prepare_repair("repair", original.id).await?;
-    service.approve(repair.id, repair.revision)?;
+    service.approve(&repair.review()?)?;
     backend.mode.store(16, Ordering::SeqCst);
     service.execute(repair.id, repair.revision)?;
     assert!(matches!(
@@ -225,7 +225,7 @@ async fn uncertain_child_is_reconciled_first_and_cannot_have_a_child() -> Result
 async fn replay_rejects_forged_parent_and_changed_permissions() -> Result<()> {
     let (backend, journal, service, original) = blocked().await?;
     let repair = service.prepare_repair("repair", original.id).await?;
-    service.approve(repair.id, repair.revision)?;
+    service.approve(&repair.review()?)?;
     drop(service);
     let rows = journal.rows.lock().map_err(|_| Error::Storage)?.clone();
     for case in 0..5 {
@@ -271,7 +271,7 @@ async fn repair_shares_the_gate_and_cancellation_prevents_execution() -> Result<
     assert_eq!(service.reconcile(original.id).await, Err(Error::Busy));
     backend.release.notify_one();
     let review = request.await.map_err(|_| Error::Busy)??;
-    service.approve(review.id, review.revision)?;
+    service.approve(&review.review()?)?;
     service.execute(review.id, review.revision)?;
     backend.planning.notified().await;
     service.cancel(review.id, review.revision)?;
@@ -286,7 +286,7 @@ async fn repair_shares_the_gate_and_cancellation_prevents_execution() -> Result<
 async fn lost_repair_acknowledgement_requires_two_verified_decisions() -> Result<()> {
     let (backend, journal, service, original) = blocked().await?;
     let review = service.prepare_repair("repair", original.id).await?;
-    service.approve(review.id, review.revision)?;
+    service.approve(&review.review()?)?;
     backend.pause_apply.store(true, Ordering::SeqCst);
     // Consume the initial install notification before waiting for the repair.
     backend.applying.notified().await;

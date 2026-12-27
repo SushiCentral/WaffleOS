@@ -19,7 +19,8 @@ import validate_arch as native
 import validate_system as vm
 
 TEST = "signed_flatpak_lifecycle"
-PHASES = ("client-reconnected", "signed-install", "permission-override-refused",
+PHASES = ("full-review-required", "client-reconnected", "signed-install",
+          "permission-changes-reviewed", "permission-override-refused", "global-override-refused",
           "failed-download", "reapproved-update",
           "verified-removal", "reconciled-journal", "external-runtime-change",
           "partial-inventory-verified", "partial-install-quarantined", "remote-change-refused",

@@ -4,10 +4,13 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use waffle_transactions::{
-    Coordinator, Error, Intent, Observation, Progress, Record, State, TransactionId,
+    Coordinator, Error, Intent, Observation, Progress, Record, Review, State, TransactionId,
 };
 
-pub(super) const VERSION: u16 = 1;
+pub(super) const VERSION: u16 = 2;
+// A complete 64 KiB plan plus the bounded review envelope and identifiers.
+// Public API 2 keeps its own, smaller request limit.
+pub(super) const MAX_REQUEST_BYTES: usize = 64 * 1024 + 2048;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,7 +25,7 @@ pub(super) struct Request {
 pub(super) enum Command {
     Prepare { key: String, intent: Intent },
     PrepareRepair { key: String, id: TransactionId },
-    Approve { id: TransactionId, revision: u64 },
+    Approve { reviewed: Box<Review> },
     Execute { id: TransactionId, revision: u64 },
     Cancel { id: TransactionId, revision: u64 },
     Status { id: TransactionId },
@@ -110,7 +113,7 @@ pub(super) async fn dispatch(
     let result = match request.command {
         Command::Prepare { key, intent } => service.prepare(&key, intent).await,
         Command::PrepareRepair { key, id } => service.prepare_repair(&key, id).await,
-        Command::Approve { id, revision } => service.approve(id, revision),
+        Command::Approve { reviewed } => service.approve(&reviewed),
         Command::Execute { id, revision } => service.execute(id, revision),
         Command::Status { id } => service.status(id),
         Command::Cancel { id, revision } => service.cancel(id, revision),

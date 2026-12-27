@@ -50,11 +50,14 @@ def publish(version: str) -> None:
     executable.chmod(0o755)
     # A distinct, incompressible payload makes the transfer observable.
     (app / "files/payload").write_bytes(os.urandom(384 * 1024))
-    shared = "ipc;network;" if version in ("three", "four") else "ipc;"
+    expanded = version in ("three", "four")
+    shared = "network;" if expanded else "ipc;"
+    extra = ("filesystems=xdg-download:ro;\n"
+             "[Session Bus Policy]\norg.freedesktop.Notifications=talk\n") if expanded else ""
     (app / "metadata").write_text(
         f"[Application]\nname={APP.split('/')[1]}\nruntime={RUNTIME[8:]}\n"
         "sdk=org.example.Sdk/x86_64/1\ncommand=waffle-test\n"
-        f"[Context]\nshared={shared}\nsockets=wayland;\n")
+        f"[Context]\nshared={shared}\nsockets=wayland;\n{extra}")
     run("flatpak", "build-export", "--arch=x86_64", *signing, repo, str(app), "stable")
     run("flatpak", "build-update-repo", *signing, repo)
     if version == "one":
@@ -86,6 +89,21 @@ def change_settings(action: str) -> None:
         overrides.rename(saved)
         require(not run("flatpak", "--user", "override", "--show", app).strip(),
                 "The test override is still active.")
+        Adapter().snapshot()
+    elif action == "add-global-override":
+        _, _, installed = Adapter().snapshot()
+        require(set(installed) == {APP, RUNTIME}, "Requires the installed test app and runtime.")
+        run("flatpak", "--user", "override", "--unshare=ipc")
+        require("!ipc" in run("flatpak", "--user", "override", "--show"),
+                "Global override was not set.")
+    elif action == "save-global-override":
+        saved = ROOT / "observed-global-override"
+        require(not os.path.lexists(saved) and overrides.resolve(strict=True) == overrides
+                and list(overrides.iterdir()) == [overrides / "global"]
+                and b"!ipc" in keyfile_bytes(overrides / "global"), "Unexpected global override data.")
+        overrides.rename(saved)
+        require(not run("flatpak", "--user", "override", "--show").strip(),
+                "The global override is still active.")
         Adapter().snapshot()
     elif action == "rename-remote-title":
         _, _, installed = Adapter().snapshot()
@@ -137,7 +155,8 @@ def main() -> None:
         print(json.dumps(installed))
         return
     with exclusive():
-        if action in ("add-override", "save-override", "rename-remote-title", "restore-remote-title"):
+        if action in ("add-override", "save-override", "add-global-override", "save-global-override",
+                      "rename-remote-title", "restore-remote-title"):
             change_settings(action)
             print("true")
             return

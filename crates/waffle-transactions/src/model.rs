@@ -106,7 +106,11 @@ impl Plan {
         }
         let requested = format!("app/{}", intent.id);
         let mut primary = false;
+        let mut known_bytes = 0_u64;
         for change in &mut self.changes {
+            if let Some(bytes) = change.download_bytes {
+                known_bytes = known_bytes.checked_add(bytes).ok_or(Error::InvalidPlan)?;
+            }
             let Some((kind, id)) = change.reference.split_once('/') else {
                 return Err(Error::InvalidPlan);
             };

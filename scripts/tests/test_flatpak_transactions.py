@@ -148,6 +148,35 @@ class BoundaryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.canonical({"download_bytes": float("inf")})
 
+    def test_permission_review_exposes_supported_files_and_bus_access(self):
+        application = {"name": "org.example.WaffleTest", "runtime": worker.RUNTIME[8:],
+                       "sdk": "org.example.Sdk/x86_64/1", "command": "waffle-test"}
+        groups = {"Application": application, "Context": {"filesystems": ["xdg-download:ro"]},
+                  "Session Bus Policy": {"org.freedesktop.Notifications": "talk"}}
+        metadata = SimpleNamespace(
+            get_groups=lambda: (list(groups), len(groups)),
+            get_keys=lambda group: (list(groups[group]), len(groups[group])),
+            get_value=lambda group, key: groups[group][key],
+            get_string_list=lambda group, key: groups[group][key],
+        )
+        self.assertEqual(worker.permission_lines(metadata, worker.APP),
+                         ["Context.filesystems=xdg-download:ro",
+                          "Session Bus Policy.org.freedesktop.Notifications=talk"])
+        for group, details in (
+            ("Session Bus Policy", {"org.freedesktop.Notifications": "own"}),
+            ("Session Bus Policy", {"org.freedesktop.*": "talk"}),
+            ("Session Bus Policy", {"org.freedesktop.Notifications": "talk", "org.other.Test": "talk"}),
+            ("Context", {"filesystems": ["xdg-download"]}),
+            ("Context", {"filesystems": ["xdg-download:ro", "home"]}),
+            ("Context", {"filesystems": ["xdg-download:ro", "xdg-download:ro"]}),
+            ("System Bus Policy", {"org.freedesktop.Notifications": "talk"}),
+        ):
+            with self.subTest(details=details), patch.dict(groups, {group: details}):
+                with self.assertRaises(worker.Refusal):
+                    worker.permission_lines(metadata, worker.APP)
+        with self.assertRaises(worker.Refusal):
+            worker.permission_lines(metadata, worker.RUNTIME)
+
     def test_unsupported_metadata_is_not_hidden(self):
         entries = {"name": "org.example.WaffleTest", "runtime": worker.RUNTIME[8:],
                    "sdk": "org.example.Sdk/x86_64/1", "command": "waffle-test"}

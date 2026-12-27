@@ -98,7 +98,7 @@ async fn settle(coordinator: &Client, id: TransactionId) -> Result<Record, Failu
 }
 
 async fn execute(coordinator: &Client, review: &Record) -> Result<Record, Failure> {
-    coordinator.approve(review.id, review.revision).await?;
+    coordinator.approve(review).await?;
     let start = coordinator.execute(review.id, review.revision).await?;
     assert_eq!(start.state, State::Validating);
     settle(coordinator, review.id).await
@@ -168,7 +168,12 @@ async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
         Err(Failure::InvalidState)
     );
     assert!(read("inventory").await?.is_empty());
-    service.approve(install.id, 1).await?;
+    let mut incomplete = install.clone();
+    incomplete.plan.changes.pop();
+    assert_eq!(service.approve(&incomplete).await, Err(Failure::Conflict));
+    assert_eq!(service.status(install.id).await?, install);
+    service.approve(&install).await?;
+    println!("phase: full-review-required");
     service
         .disconnect(Command::Execute {
             id: install.id,
@@ -203,13 +208,28 @@ async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
         replacement.permissions_before,
         application.permissions_after
     );
-    assert!(
-        replacement
-            .permissions_after
-            .iter()
-            .any(|p| p == "Context.shared=network")
+    let reviewed = changed.review()?;
+    let changes: Vec<_> = reviewed.permission_changes().collect();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].change.reference, APP);
+    assert_eq!(
+        changes[0].added,
+        [
+            "Context.filesystems=xdg-download:ro",
+            "Context.shared=network",
+            "Session Bus Policy.org.freedesktop.Notifications=talk",
+        ]
     );
-    assert_eq!(service.approve(update.id, 1).await, Err(Failure::Conflict));
+    assert_eq!(changes[0].removed, ["Context.shared=ipc"]);
+    let sizes = reviewed.downloads()?;
+    assert!(sizes.known_bytes > 0 && sizes.unknown_refs.is_empty());
+    let mut hidden = changed.clone();
+    hidden.plan.changes[0]
+        .permissions_after
+        .retain(|p| !p.starts_with("Session Bus"));
+    assert_eq!(service.approve(&hidden).await, Err(Failure::Conflict));
+    println!("phase: permission-changes-reviewed");
+    assert_eq!(service.approve(&update).await, Err(Failure::Conflict));
     assert!(
         matches!(UserFlatpak.apply(&update.plan).await, ApplyOutcome::Changed(ref p) if *p == changed.plan)
     );
@@ -249,6 +269,27 @@ async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
         .map_err(|_| Failure::Planning)?;
     assert_eq!(read("inventory").await?, before);
     println!("phase: permission-override-refused");
+    change_settings("add-global-override")
+        .await
+        .map_err(|_| Failure::Planning)?;
+    assert_eq!(
+        service.inspect(changed.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(
+        service.reconcile(changed.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(service.status(changed.id).await?, failed);
+    assert!(matches!(
+        UserFlatpak.apply(&changed.plan).await,
+        ApplyOutcome::Refused(_)
+    ));
+    change_settings("save-global-override")
+        .await
+        .map_err(|_| Failure::Planning)?;
+    assert_eq!(read("inventory").await?, before);
+    println!("phase: global-override-refused");
     let (blocked, observations) = service.inspect(changed.id).await?;
     assert_eq!(blocked, failed);
     assert_eq!(
@@ -340,7 +381,7 @@ async fn partial_install() -> Result<(), Failure> {
     let client = &server.client;
     let review = client.prepare("partial", intent(Action::Install)).await?;
     assert_eq!(review.plan.changes.len(), 1);
-    client.approve(review.id, review.revision).await?;
+    client.approve(&review).await?;
     assert!(read("external-runtime-removal").await?.is_empty());
     client.execute(review.id, review.revision).await?;
     let changed = settle(client, review.id).await?;
@@ -451,7 +492,10 @@ async fn partial_install() -> Result<(), Failure> {
         client.execute(repair.id, repair.revision).await,
         Err(Failure::InvalidState)
     );
-    client.approve(repair.id, repair.revision).await?;
+    let mut unlinked = repair.clone();
+    unlinked.repair_of = None;
+    assert_eq!(client.approve(&unlinked).await, Err(Failure::Conflict));
+    client.approve(&repair).await?;
     server.close().await.map_err(|_| Failure::Transport)?;
 
     let server = listen(journal()?)?;
