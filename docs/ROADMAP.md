@@ -53,6 +53,9 @@ The detailed sequence, rationale and completion gates are in
 - A VM-only authorized-upgrade prototype passed an offline Arch QEMU test.
   It verifies package and database signatures, scoped sudo, stale approvals and changed digests, external
   lock preservation, and recovery refusal after an interrupted commit.
+  A [signed dependency run](validation/signed-dependency-upgrade-2026-12-27.json)
+  added a runtime, replaced it on the next upgrade and refused a competing
+  writer while the original process held the database lock.
 - The VM helper reports read-only transaction status and recovery guidance.
   The Arch QEMU fixture verifies idle, busy, committed, interrupted and partial
   journal observations without changing the underlying files.
@@ -125,8 +128,8 @@ test binaries. The normal Arch package runs the read-only daemon.
 
 ## Planned / deferred
 
-Production progress events, richer application metadata, Flatpak update
-discovery, Store/Hub/Settings Qt clients, design tokens, local AI, tested
+Production progress events, richer application metadata, support for Flatpak
+runtime updates, Store/Hub/Settings Qt clients, design tokens, local AI, tested
 release channels, Calamares branding, KDE/Wayland image,
 GRUB boot, tested Btrfs recovery, reproducible images, ARM64 evaluation, optional
 advanced AUR handling and Snap evaluation. No production ISO precedes meaningful

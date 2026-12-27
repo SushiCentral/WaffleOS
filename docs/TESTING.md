@@ -72,6 +72,23 @@ journal or progress stream started. It also checked changed approvals, the
 database lock, a stalled reader, interrupted commits and explicit recovery
 status. Only the guest's synthetic repository and package payload were signed.
 
+The [signed cache test](validation/signed-cache-guard-2026-12-27.json)
+kept the package and approval unchanged while generating a new signed
+database with an incorrect package signature, compressed size, installed
+size or architecture. Each mismatch and a removed cached archive stopped
+the helper before journal creation or progress. The later valid commit
+and both interruption paths still passed.
+
+The [signed dependency upgrade](validation/signed-dependency-upgrade-2026-12-27.json)
+then exercised a package that gained a runtime in version 3 and replaced
+it in version 4. Both approvals included each package digest. Dropping an
+addition, removal, replacement or dependency digest was refused. The helper
+also refused a hidden dependency, an unsatisfied dependency and a missing
+runtime archive. Both successful upgrades passed `pacman -Dk` and exact
+package and file checks. A competing approved request exited with code 25,
+emitted zero events and left the first process and both original marker
+files in place. The interruption and recovery checks ran in the same boot.
+
 The [polkit guest](validation/polkit-upgrade-2026-12-27.json) used real
 system bus peers with a test-only rule. An unrelated account was denied,
 a pre-cancelled authorization check returned cancellation and the allowed

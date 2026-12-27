@@ -383,7 +383,19 @@ under `/run`, exports only the public part to a new fixture keyring, and signs
 the repository database and each package. It verifies the database, detached
 package signature and package identity before starting a commit. Missing or
 mismatched signatures must leave the installation and journal unchanged.
+A separate check re-signs a database with conflicting archive sizes,
+architecture or package signature and withholds a cached archive. None
+may create transaction markers, emit progress or fetch a replacement.
 This key is disposable and has no authority over Arch or Waffle releases.
+
+The [synthetic package builder](../../scripts/vm_upgrade_packages.py) creates
+paired [PKGINFO](https://man.archlinux.org/man/PKGINFO.5.en) and repository
+entries. Version 3 requires a new runtime. Version 4 replaces it. The
+guest verifies both signed plans, refuses missing rows, checks each
+installed payload and runs `pacman -Dk` against the private database.
+It also tests a second approved request while the original helper is
+paused at the start of a package operation. The competing request must
+preserve the original lock, journal and owner.
 
 Use the [shared guest image](#shared-guest-image) for this test.
 

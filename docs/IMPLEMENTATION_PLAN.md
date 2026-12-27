@@ -118,9 +118,11 @@ End-user upgrade release readiness also depends on recovery validation in step 1
 
 **Current result.** Arch updates and full-upgrade previews read cached data
 through API 2. The VM-only helper tests approval binding, status, progress
-and interruption handling. The delegated cgroup experiment addresses process
-cleanup. Production writes still require system-wide coordination, authorization
-and recovery integrated with the packaged service.
+and interruption handling. The [dependency and replacement guest](validation/signed-dependency-upgrade-2026-12-27.json)
+verified two exact plans, package payloads, database integrity and exclusion
+of a second approved request during a live commit. It exercises only the
+fixed guest root. Direct package selection, real low-space failures, system-wide
+coordination and recovery integrated with a packaged service remain open.
 
 ## 7. Waffle Store
 

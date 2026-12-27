@@ -106,11 +106,20 @@ The isolated guest creates a new key in a private runtime directory. Its
 separate libalpm keyring contains the public key and a fixture-only trust
 decision. The test root and repository require trusted signatures on
 packages and databases. The VM-only helper requires exact SHA-256 digests
-from the approved plan and checks the cached package's detached signature,
-name and version before journaling. The database carries the package
-signature for libalpm's own commit checks. Signatures authenticate fixture
-content. They do not provide user authorization. The test exercises
-missing or mismatched signatures before any commit progress is emitted.
+from the approved plan. Before journaling, it compares the signature in
+the signed database with the detached signature in the private cache.
+The [libalpm package API](https://man.archlinux.org/man/libalpm_packages.3.en)
+also checks the signed file. Its name, version, architecture, compressed
+and installed sizes must match the repository. The same comparison
+also covers the ordered hard dependencies, providers, conflicts and
+replacements that libalpm sees in each source. This intentionally strict
+fixture uses one detached signature per file, a 16 KiB signature limit,
+nonempty payloads and no package downloads. Signature checks establish
+fixture content integrity. User authorization is a separate step.
+
+The VM helper enables libalpm's disk-space checks. A passing upgrade does
+not demonstrate low-space recovery. No packaged code can select these
+test paths or enable the writable helper.
 
 ## Polkit fixture
 
