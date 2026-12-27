@@ -63,18 +63,32 @@ class SystemRunnerSafetyTests(unittest.TestCase):
         accepted = {"outcome": {"status": "ok"}}
         failed = SimpleNamespace(returncode=1)
         new = self.health(2, "0.2.0")
-        inventory = {"results": {"total": 103, "packages": [{}] * 100, "failures": []}}
+        names = [f"pkg-{i:03}" for i in range(103)]
+        query = SimpleNamespace(stdout="".join(f"{name} 1-1\n" for name in names), stderr="")
+
+        def inventory(*args):
+            offset = int(args[2]) if len(args) > 2 else 0
+            return {"type": "installed", "results": {
+                "packages": [{"name": name, "id": name, "version": "1-1", "origin": None,
+                              "scope": "system", "source": "system"} for name in names[offset:offset + 100]],
+                "total": 103, "offset": offset, "next_offset": 100 if offset == 0 else None, "failures": [],
+            }}
+
         observed = {}
-        with patch.object(validation, "user_command", side_effect=[failed, new, failed]), patch.object(
+        with patch.object(validation, "user_command", side_effect=[failed, new, failed, query]) as run, patch.object(
             validation, "wire_health", side_effect=[refused, accepted, refused],
         ) as probe, patch.object(validation, "unit"), patch.object(
             validation, "wait_service"
-        ), patch.object(validation, "user_cli", return_value=inventory) as read:
+        ), patch.object(validation, "user_cli", side_effect=inventory) as read:
             report = validation.verify_upgrade_restart(Path("old"), "0.1.1", 1, "hash", observed)
         self.assertEqual([entry.args[0] for entry in probe.call_args_list], [2, 2, 1])
-        read.assert_called_once_with("installed", "system")
+        run.assert_called_with("/usr/bin/pacman", "-Q")
+        self.assertEqual([call.args for call in read.call_args_list],
+                         [("installed", "system"), ("installed", "system", "100")])
         self.assertTrue(report["cross_version_refusal_tested"])
-        self.assertEqual(observed["upgraded_installed_inventory"]["page_size"], 100)
+        self.assertEqual(observed["upgraded_installed_inventory"], {
+            "total": 103, "page_size": 100, "pages_checked": 2, "last_page_size": 3, "matched_pacman": True,
+        })
 
     def test_guest_host_refusal_has_no_cleanup_or_process_side_effects(self):
         with patch.object(validation.sys, "platform", "win32"), patch.object(validation.subprocess, "run") as execute:

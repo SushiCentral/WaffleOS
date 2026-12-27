@@ -81,4 +81,8 @@ def _check_upgrade(data: dict, digest: str) -> None:
     inventory = data.get("upgraded_installed_inventory")
     total = inventory.get("total") if isinstance(inventory, dict) else None
     native.require(type(total) is int and total > 0, "Invalid upgrade inventory count.")
-    _match(inventory, {"total": total, "page_size": min(total, native.PAGE_SIZE)}, "inventory page")
+    _match(inventory, {
+        "total": total, "page_size": min(total, native.PAGE_SIZE),
+        "pages_checked": (total + native.PAGE_SIZE - 1) // native.PAGE_SIZE,
+        "last_page_size": (total - 1) % native.PAGE_SIZE + 1, "matched_pacman": True,
+    }, "inventory pages")

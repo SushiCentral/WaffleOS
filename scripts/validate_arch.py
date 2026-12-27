@@ -9,6 +9,7 @@ Creates only its own temporary runtime and a local evidence report.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import datetime as dt
 import hashlib
 import json
@@ -143,8 +144,13 @@ def pacman_inventory(client: Path, env: dict) -> dict[str, str]:
         check=False,
     )
     require(result.returncode == 0 and not result.stderr, "pacman could not query installed packages.")
-    require(0 < len(result.stdout) <= 4 * MAX_RESPONSE, "pacman returned an empty or oversized inventory.")
-    rows = [line.split() for line in result.stdout.decode("utf-8").splitlines()]
+    return verify_inventory_pages(result.stdout, lambda *args: cli(client, env, *args))
+
+
+def verify_inventory_pages(output: bytes, read: Callable[..., dict]) -> dict[str, str]:
+    """Use the same independent inventory check with a native or installed client."""
+    require(0 < len(output) <= 4 * MAX_RESPONSE, "pacman returned an empty or oversized inventory.")
+    rows = [line.split() for line in output.decode("utf-8").splitlines()]
     require(all(len(row) == 2 for row in rows), "pacman returned an invalid installed package record.")
     versions = dict(rows)
     require(len(versions) == len(rows), "pacman returned duplicate installed package names.")
@@ -155,7 +161,7 @@ def pacman_inventory(client: Path, env: dict) -> dict[str, str]:
         args = ["installed", "system"]
         if offset:
             args.append(str(offset))
-        data = cli(client, env, *args)
+        data = read(*args)
         page = data.get("results", {})
         end = offset + PAGE_SIZE
         expected = [

@@ -210,13 +210,15 @@ def verify_upgrade_restart(previous_client: Path, before: str, old_api: int,
             "Same-API client could not query the previous service before restart.",
         )
     if new_api == native.API_VERSION:
-        inventory = user_cli("installed", "system")["results"]
-        native.require(
-            not inventory["failures"] and inventory["total"] > 0
-            and len(inventory["packages"]) == min(inventory["total"], native.PAGE_SIZE),
-            "Upgraded inventory did not return a bounded populated page.",
-        )
-        observations["upgraded_installed_inventory"] = {"total": inventory["total"], "page_size": len(inventory["packages"])}
+        query = user_command("/usr/bin/pacman", "-Q")
+        native.require(not query.stderr, "The upgraded inventory query produced a diagnostic.")
+        total = len(native.verify_inventory_pages(query.stdout.encode("utf-8"), user_cli))
+        pages, remainder = divmod(total, native.PAGE_SIZE)
+        observations["upgraded_installed_inventory"] = {
+            "total": total, "page_size": min(total, native.PAGE_SIZE),
+            "pages_checked": pages + int(bool(remainder)),
+            "last_page_size": remainder or native.PAGE_SIZE, "matched_pacman": True,
+        }
     return {
         "from": before, "to": after, "sha256": expected_upgrade, "automatic_restart": False,
         "api_before": old_api, "api_after": new_api, "cross_version_refusal_tested": changed,

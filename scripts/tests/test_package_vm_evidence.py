@@ -12,7 +12,7 @@ import package_vm_evidence as evidence
 
 class InstalledPackageEvidenceTests(unittest.TestCase):
     def setUp(self):
-        fixture = ROOT / "docs/validation/system-vm-runtime-upgrade-2026-12-27.json"
+        fixture = ROOT / "docs/validation/system-vm-paged-inventory-2026-12-27.json"
         self.report = json.loads(fixture.read_text(encoding="utf-8"))
         self.data = self.report["observations"]
         self.inputs = {
@@ -31,8 +31,16 @@ class InstalledPackageEvidenceTests(unittest.TestCase):
     def test_replayed_upgrade_and_same_api_upgrade(self):
         self.assertEqual(self.check(), self.report)
         self.data["package_upgrade"].update(api_before=2, cross_version_refusal_tested=False)
-        self.data["upgraded_installed_inventory"] = {"total": 4, "page_size": 4}
-        self.assertEqual(self.check(), self.report)
+        for total, page_size, count, tail in ((4, 4, 1, 4), (100, 100, 1, 100), (200, 100, 2, 100)):
+            self.data["upgraded_installed_inventory"] = {
+                "total": total, "page_size": page_size, "pages_checked": count,
+                "last_page_size": tail, "matched_pacman": True,
+            }
+            self.assertEqual(self.check(), self.report)
+
+    def test_first_page_alone_is_insufficient(self):
+        self.data["upgraded_installed_inventory"] = {"total": 250, "page_size": 100}
+        self.refused()
 
     def test_single_package_with_and_without_catalog_checks(self):
         self.inputs["upgrade_hash"] = None
@@ -75,6 +83,9 @@ class InstalledPackageEvidenceTests(unittest.TestCase):
             ("package_upgrade", "to", self.data["package_upgrade"]["from"]),
             ("upgraded_installed_inventory", "total", True),
             ("upgraded_installed_inventory", "page_size", 99),
+            ("upgraded_installed_inventory", "pages_checked", 2),
+            ("upgraded_installed_inventory", "last_page_size", 49),
+            ("upgraded_installed_inventory", "matched_pacman", 1),
         ):
             with self.subTest(section=section, field=field):
                 original = self.data[section][field]

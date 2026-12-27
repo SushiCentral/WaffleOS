@@ -270,7 +270,15 @@ The guest checks installation, service lifecycle, other-user and root refusal,
 external lock preservation, reinstall, upgrade and removal. It saves the old
 client to verify that the previous daemon keeps running until an explicit
 restart. API 2 clients must fail against API 1 before the restart. Afterward
-the new pair must return installed inventory and the old client must fail.
+the old client must fail and the new pair must match every installed
+package against an independent `pacman -Q` query. The validator derives
+offsets and the size of the last page from the local package count.
+
+The outer runner keeps the input hashes across boot and checks the guest
+report against them. It rejects duplicate JSON keys, missing lifecycle
+results, inconsistent API transitions and incomplete page counts. When
+`--flatpak-reads` is selected it also requires the two-scope, read-only
+evidence. A failed guest remains a failure even if it returned a report.
 For a single-version package test, omit `--upgrade` and provide only the
 archive specified by `--package`.
 
