@@ -6,6 +6,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
+import signal
+import tempfile
 from pathlib import Path
 import stat
 import subprocess
@@ -53,6 +56,68 @@ def evidence_directory() -> Path:
     return evidence
 
 
+def update_candidate() -> dict:
+    """Compare the public API with independent full commit queries, offline."""
+    worker.boundary()
+    cli = native.ROOT / "target/debug/waffle-client"
+    daemon = native.ROOT / "target/debug/waffled"
+    env = dict(worker.ENV)
+    # Never mutate the caller's HOME or XDG state. These subprocesses only
+    # see the dedicated disposable installation.
+    def commit(remote):
+        args = (["remote-info", "--cached", "--show-commit", worker.REMOTE]
+                if remote else ["info", "--show-commit"])
+        result = vm.command(["/usr/bin/flatpak", "--user", *args, worker.APP],
+                            env=env, timeout=20, capture_output=True, text=True)
+        value = result.stdout.strip()
+        native.require(re.fullmatch("[0-9a-f]{64}", value) is not None,
+                       "Expected a full native Flatpak commit.")
+        return value
+
+    before = commit(False)
+    latest = commit(True)
+    native.require(before != latest, "Missing signed update candidate.")
+    with tempfile.TemporaryDirectory(dir=worker.ROOT, prefix="read-") as temp:
+        base = Path(temp)
+        env["XDG_RUNTIME_DIR"] = str(base)
+        config = base / "waffled.toml"
+        config.write_text(f'flatpak_remote = "{worker.REMOTE}"\nflatpak_scope = "user"\n'
+                          'backend_timeout_ms = 5000\nrequest_timeout_ms = 15000\n', encoding="ascii")
+        path = base / "waffle/waffled.sock"
+        with (base / "read.log").open("wb") as log:
+            process = native.start_daemon(daemon, config, env, log)
+            try:
+                native.wait_ready(process, path)
+                data = native.cli(cli, env, "updates", "flatpak")
+                verify_update(data, before, latest)
+                native.require(native.cli(cli, env, "health")["mutations_enabled"] is False,
+                               "Public daemon exposed mutations.")
+                native.stop_daemon(process, signal.SIGTERM)
+                native.require(not path.exists(), "App update test socket was left behind.")
+            finally:
+                native.cleanup_daemon(process)
+    native.require((before, latest) == (commit(False), commit(True)),
+                   "Checking updates changed active or available commits.")
+    return {"scope": "user", "configured_remote": worker.REMOTE, "packages": 1,
+            "server_stopped": True, "matched_full_commits": True, "installed_unchanged": True}
+
+
+def verify_update(data: dict, before: str, latest: str) -> None:
+    native.require(data.get("type") == "flatpak_updates", "Missing Flatpak update response.")
+    results = data["results"]
+    native.require(results.get("remote") == worker.REMOTE and results.get("scope") == "user"
+                   and results.get("truncated") is False and len(results.get("packages", [])) == 1,
+                   "Flatpak update response has the wrong source or count.")
+    item = results["packages"][0]
+    native.require(item.get("id") == worker.APP[4:], "Wrong app update identity.")
+    for key, full in (("installed_commit_prefix", before), ("available_commit_prefix", latest)):
+        prefix = item.get(key)
+        native.require(isinstance(prefix, str) and 12 <= len(prefix) <= 64 and full.startswith(prefix),
+                       "Unexpected Flatpak update commit prefix.")
+    native.require(item["installed_commit_prefix"] != item["available_commit_prefix"],
+                   "Indistinguishable Flatpak update commits.")
+
+
 def run() -> dict:
     result = vm.command([
         "cargo", "test", "--offline", "--locked", "-p", "waffle-transactions",
@@ -71,7 +136,15 @@ def run() -> dict:
                    "The signed container setup failed or the installation was not empty.")
     result, _ = guest.lifecycle([str(executable), guest.TEST, "--ignored", "--exact", "--nocapture"],
                                 probe_accounts=False)
-    return guest.parse_result(result)
+    observations = guest.parse_result(result)
+    build = vm.command(["cargo", "build", "--offline", "--locked", "-p", "waffle-client", "-p", "waffled"],
+                       capture_output=True, text=True, timeout=600, cwd=native.ROOT, ok=False)
+    native.require(build.returncode == 0, "Could not build the read-only app update client and daemon.")
+    published = vm.command(["/usr/bin/python", "-I", str(TOOLS / "flatpak_vm_fixture.py"),
+                            "publish-next-update"], capture_output=True, text=True, timeout=105, ok=False)
+    native.require(published.returncode == 0, "Could not prepare a new signed application update.")
+    observations["cached_update_read"] = update_candidate()
+    return observations
 
 
 def main() -> int:

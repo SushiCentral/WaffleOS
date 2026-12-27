@@ -203,6 +203,33 @@ pub struct PackageUpdates {
     pub truncated: bool,
 }
 
+/// A different application commit reported by Flatpak's cached update listing.
+/// These prefixes are display hints only. They never authorize a deployment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlatpakUpdate {
+    /// Application/architecture/branch in the selected installation.
+    pub id: String,
+    /// Abbreviated active commit reported by Flatpak.
+    pub installed_commit_prefix: String,
+    /// Abbreviated commit advertised by the selected remote.
+    pub available_commit_prefix: String,
+}
+
+/// Application updates visible in one configured Flatpak namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlatpakUpdates {
+    /// The daemon's configured installation scope.
+    pub scope: InstallationScope,
+    /// The configured remote, shared by every result.
+    pub remote: String,
+    /// Candidates sorted by their full application identifiers.
+    pub packages: Vec<FlatpakUpdate>,
+    /// More matches were available than the response limit.
+    pub truncated: bool,
+}
+
 /// Package selected for the add side of a full upgrade.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

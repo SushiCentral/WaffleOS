@@ -287,6 +287,23 @@ class BoundaryTests(unittest.TestCase):
 
 
 class ContainerTests(unittest.TestCase):
+    def test_updates_require_exact_origin_scope_commit_and_identity(self):
+        before, latest = "a" * 64, "b" * 64
+        item = {"id": worker.APP[4:], "installed_commit_prefix": before[:12],
+                "available_commit_prefix": latest[:12]}
+        result = {"scope": "user", "remote": worker.REMOTE, "truncated": False, "packages": [item]}
+        data = {"type": "flatpak_updates", "results": result}
+        container.verify_update(data, before, latest)
+        for invalid in ({"remote": "wrong"}, {"scope": "system"}, {"truncated": True},
+                        {"packages": []}, {"packages": [item, item]},
+                        {"packages": [{**item, "id": "org.wrong.Test/x86_64/stable"}]},
+                        {"packages": [{**item, "installed_commit_prefix": ""}]},
+                        {"packages": [{**item, "available_commit_prefix": before[:12]}]}):
+            with self.subTest(invalid=invalid), self.assertRaises(vm.native.ValidationError):
+                container.verify_update({**data, "results": {**result, **invalid}}, before, latest)
+        with self.assertRaises(vm.native.ValidationError):
+            container.verify_update({**data, "type": "updates"}, before, latest)
+
     def test_cache_consent_never_enables_transaction_work(self):
         for enabled in ("", "true", "yes", "0", "10"):
             with patch.object(container.sys, "platform", "linux"), \

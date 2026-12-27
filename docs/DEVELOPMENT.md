@@ -98,6 +98,7 @@ cargo run -p waffle-client -- installed system 100
 cargo run -p waffle-client -- installed all
 # Requires the Flatpak tool
 cargo run -p waffle-client -- installed flatpak
+cargo run -p waffle-client -- updates flatpak
 # Requires a configured remote and matching catalog data
 cargo run -p waffle-client -- search flatpak calculator
 cargo run -p waffle-client -- metadata flatpak org.gnome.Calculator/x86_64/stable
@@ -107,6 +108,9 @@ Names/versions vary with the VM. Quote multiword search text as one argument.
 Mixed-source `search bash` includes explicit provider failures. The client prints
 JSON, exits nonzero for transport or top-level API failure, and leaves mixed-source
 partial failures in the result. `--version` works without starting the service.
+
+`updates flatpak` lists application updates for one configured remote and
+installation. See [scope and commit prefixes](ARCHITECTURE.md#flatpak-application-updates).
 
 `updates` lists up to 750 Arch update candidates using current cached data.
 Check `outcome.data.results.truncated` for omitted candidates. `upgrade-preview`

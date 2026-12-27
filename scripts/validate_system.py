@@ -140,6 +140,13 @@ def user_cli(*args: str) -> dict:
     return response["outcome"]["data"]
 
 
+def check_app_updates_unconfigured() -> str:
+    result = user_command("/usr/bin/waffle-client", "updates", "flatpak", ok=False)
+    native.require(result.returncode != 0, "Unconfigured app updates should fail.")
+    native.check_missing_flatpak_remote(json.loads(result.stdout))
+    return "unavailable"
+
+
 def wire_health(version: int) -> dict:
     """Probe protocol refusal independently of the matching client's decoder."""
     probe = """import json, socket, sys
@@ -338,6 +345,7 @@ def guest(*, check_upgrade: bool = False) -> int:
                            "Native search returned no results.")
         else:
             observations["delegated_reader"] = verify_delegated_reader()
+            observations["app_updates_without_remote"] = check_app_updates_unconfigured()
         observations["installed_systemd_user_service_and_reads"] = "passed"
         pid = int(unit("show", "waffled.service", "-p", "MainPID", "--value").stdout)
         status = Path(f"/proc/{pid}/status").read_text()
@@ -411,6 +419,7 @@ def guest(*, check_upgrade: bool = False) -> int:
                 previous_client, before, old_api, expected_upgrade, observations,
             )
             observations["delegated_reader"] = verify_delegated_reader()
+            observations["app_updates_without_remote"] = check_app_updates_unconfigured()
         else:
             observations["package_upgrade"] = "not tested (no second version supplied)"
         unit("stop", "waffled.service")

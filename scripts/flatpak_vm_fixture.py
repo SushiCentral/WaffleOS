@@ -169,7 +169,15 @@ def main() -> None:
             change_settings(action)
             print("true")
             return
-        if action == "block":
+        if action == "publish-next-update":
+            # A signed newer commit for the real client/daemon read check.
+            # Only this setup step is allowed to populate the remote cache.
+            publish("during-transfer")
+            with serve():
+                available = run("/usr/bin/flatpak", "--user", "remote-ls", "--app", "--updates",
+                                "--columns=ref:full", "--", REMOTE)
+            require(available.strip() == APP, "Expected one pending test update.")
+        elif action == "block":
             (ROOT / "block-payload").touch(mode=0o600, exist_ok=False)
         elif action == "unblock":
             (ROOT / "block-payload").unlink()

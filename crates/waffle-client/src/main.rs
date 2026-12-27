@@ -18,6 +18,9 @@ fn parse(args: &[String]) -> Result<Operation> {
         [command] if command == "health" => Ok(Operation::Health {}),
         [command] if command == "system-info" => Ok(Operation::SystemInfo {}),
         [command] if command == "updates" => Ok(Operation::Updates {}),
+        [command, source] if command == "updates" && source == "flatpak" => {
+            Ok(Operation::FlatpakUpdates {})
+        }
         [command] if command == "upgrade-preview" => Ok(Operation::UpgradePreview {}),
         [command] if command == "installed" => Ok(Operation::Installed {
             query: InstalledQuery::default(),
@@ -65,7 +68,7 @@ fn parse(args: &[String]) -> Result<Operation> {
 fn usage() -> WaffleError {
     WaffleError::new(
         ErrorCode::InvalidInput,
-        "Usage: waffle-client health | system-info | updates | upgrade-preview | search [system|flatpak] TEXT | metadata system|flatpak ID | installed [all|system|flatpak [OFFSET]]",
+        "Usage: waffle-client health | system-info | updates [flatpak] | upgrade-preview | search [system|flatpak] TEXT | metadata system|flatpak ID | installed [all|system|flatpak [OFFSET]]",
     )
 }
 
@@ -142,7 +145,14 @@ mod tests {
     }
 
     #[test]
-    fn updates_accepts_no_arguments() {
+    fn updates_accepts_only_the_named_flatpak_read() {
+        assert!(matches!(
+            parse(&["updates".into(), "flatpak".into()]),
+            Ok(Operation::FlatpakUpdates {})
+        ));
+        for arg in ["system", "flathub", "--user", "--apply", "--refresh"] {
+            assert!(parse(&["updates".into(), "flatpak".into(), arg.into()]).is_err());
+        }
         assert!(matches!(
             parse(&["updates".into()]),
             Ok(Operation::Updates {})

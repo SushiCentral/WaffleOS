@@ -14,6 +14,9 @@ The detailed sequence, rationale and completion gates are in
 - Read-only Arch update listing and full-upgrade preview from cached repository
   data. The preview reports upgrades, dependency additions, removals and
   replacements without applying the plan.
+- `waffle-client updates flatpak` checks application updates for the configured
+  remote and installation. It displays commit prefixes and leaves the choice
+  to install or update outside the public service.
 - Protocol 2 rejects protocol 1. Update the client and daemon together, then
   explicitly restart the daemon. All daemon operations remain read-only.
 - The [GitHub workflow](https://github.com/SushiCentral/WaffleOS/actions/runs/52004159957)

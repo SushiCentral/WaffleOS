@@ -124,6 +124,14 @@ def cli_response(binary: Path, env: dict, *args: str) -> dict:
     return response
 
 
+def check_missing_flatpak_remote(response: dict) -> None:
+    """A fresh installation has no remote and must not guess one."""
+    outcome = response.get("outcome", {})
+    require(response.get("version") == API_VERSION and outcome.get("status") == "error"
+            and outcome.get("error", {}).get("code") == "backend_unavailable",
+            "Missing configured remote should make app updates unavailable.")
+
+
 def pacman_inventory(client: Path, env: dict) -> dict[str, str]:
     """Compare every API page with the local pacman database, then reuse its versions."""
     result = subprocess.run(
@@ -471,6 +479,17 @@ def smoke(report: dict, remote: str | None, scope: str = "system") -> None:
                     require(item["origin"] == remote, "Flatpak returned an unexpected origin.")
                     require(item["scope"] == scope, "Flatpak returned an unexpected installation scope.")
                     report["observations"]["flatpak_package"] = item["id"]
+                    available = cli(client, env, "updates", "flatpak")
+                    result = available["results"]
+                    require(available["type"] == "flatpak_updates" and result["scope"] == scope
+                            and result["remote"] == remote and isinstance(result["packages"], list),
+                            "The Flatpak updates response has the wrong source.")
+                    report["observations"]["flatpak_cached_updates"] = {
+                        "scope": scope, "count": len(result["packages"]), "truncated": result["truncated"],
+                    }
+                else:
+                    check_missing_flatpak_remote(cli_response(client, env, "updates", "flatpak"))
+                    report["observations"]["flatpak_updates_without_remote"] = "unavailable"
                 for payload, code in [
                     (b"not-json", "malformed_request"),
                     (b'{"version":99,"id":7,"operation":{"type":"health"}}', "unsupported_version"),

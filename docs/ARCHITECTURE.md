@@ -163,6 +163,36 @@ empty page with no next offset. Each page re-queries live state; offsets do not
 promise snapshot consistency while another program changes installed packages.
 All responses retain the 1 MiB framing cap and subprocess output/time limits.
 
+### Flatpak application updates
+
+```json
+{"version":2,"id":46,"operation":{"type":"flatpak_updates"}}
+```
+
+The CLI command `updates flatpak` sends this fieldless operation. The daemon
+selects its configured installation and remote. Without a configured remote
+the request returns `backend_unavailable`. The native adapter runs
+`remote-ls --cached --updates --app --all` with fixed scope and columns.
+If Flatpak reports candidates, a local app list supplies the active commits.
+Both reads share the existing read gate, process supervision and request
+deadline. This is a live observation and a concurrent change can invalidate it.
+Warnings, duplicate IDs, missing installations, inconsistent origins and
+indistinguishable commit prefixes fail the read.
+
+The response carries the installation scope, remote, sorted package list
+and truncation flag. Each item includes ID/architecture/branch and separate
+`installed_commit_prefix` and `available_commit_prefix` values. Prefixes
+identify display candidates only. A later deployment needs its own resolution
+and full commit verification. Results cover at most 750 apps and exclude
+runtimes. The [Flatpak command reference](https://docs.flatpak.org/en/latest/flatpak-command-reference.html)
+describes cached mode. It can return stale results and does not guarantee
+offline operation with a missing cache.
+
+This operation adds a distinct request and response to API 2. Existing
+request and response shapes are unchanged. Older API 2 daemons can return
+`unsupported_operation` for the new read. New requests also reject
+duplicate operation or query fields before dispatch.
+
 ### Arch updates and upgrade preview
 
 ```json

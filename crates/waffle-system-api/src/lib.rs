@@ -4,8 +4,8 @@ pub mod framing;
 pub mod packages;
 
 use packages::{
-    InstalledQuery, InstalledResults, PackageCandidate, PackageQuery, PackageSource,
-    PackageUpdates, SearchResults, UpgradePreview, validate_id,
+    FlatpakUpdates, InstalledQuery, InstalledResults, PackageCandidate, PackageQuery,
+    PackageSource, PackageUpdates, SearchResults, UpgradePreview, validate_id,
 };
 use serde::{Deserialize, Serialize};
 use waffle_core::{ErrorCode, Result, WaffleError};
@@ -39,6 +39,8 @@ pub enum Operation {
     SystemInfo {},
     /// List updates found in Arch's cached repository data.
     Updates {},
+    /// Read application updates for the daemon's configured Flatpak remote.
+    FlatpakUpdates {},
     /// Resolve a full system upgrade against existing Arch package data.
     UpgradePreview {},
     /// Search configured package sources.
@@ -86,8 +88,10 @@ pub fn decode_request(frame: &[u8]) -> Result<Request> {
     #[serde(deny_unknown_fields)]
     struct Envelope {
         version: u16,
-        id: u64,
-        operation: serde_json::Value,
+        #[serde(rename = "id")]
+        _id: u64,
+        #[serde(rename = "operation")]
+        _operation: serde::de::IgnoredAny,
     }
     if frame.len() >= MAX_REQUEST_BYTES {
         return Err(WaffleError::new(
@@ -102,17 +106,14 @@ pub fn decode_request(frame: &[u8]) -> Result<Request> {
             "This API version is not supported.",
         ));
     }
-    let operation = serde_json::from_value(envelope.operation).map_err(|_| {
+    // Decode directly from the wire. Collecting the operation into a JSON
+    // map would silently keep only the last occurrence of a duplicate key.
+    let request: Request = serde_json::from_slice(frame).map_err(|_| {
         WaffleError::new(
             ErrorCode::UnsupportedOperation,
             "Unknown operation or invalid operation fields.",
         )
     })?;
-    let request = Request {
-        version: envelope.version,
-        id: envelope.id,
-        operation,
-    };
     request.validate()?;
     Ok(request)
 }
@@ -192,6 +193,11 @@ pub enum Data {
         /// Foundation version.
         version: String,
     },
+    /// App updates reported by the selected Flatpak remote in cached mode.
+    FlatpakUpdates {
+        /// Display-only commit prefixes, explicit scope and remote.
+        results: FlatpakUpdates,
+    },
     /// Update candidates found without refreshing any repository.
     Updates {
         /// Cached update candidates and an explicit truncation indicator.
@@ -228,12 +234,37 @@ mod tests {
         assert_eq!(request.id, 7);
         let updates = decode_request(br#"{"version":2,"id":9,"operation":{"type":"updates"}}"#)?;
         assert!(matches!(updates.operation, Operation::Updates {}));
+        let apps =
+            decode_request(br#"{"version":2,"id":9,"operation":{"type":"flatpak_updates"}}"#)?;
+        assert!(matches!(apps.operation, Operation::FlatpakUpdates {}));
+        for field in [
+            r#""apply":true"#,
+            r#""remote":"foreign""#,
+            r#""scope":"system""#,
+            r#""refresh":true"#,
+        ] {
+            let body = format!(
+                r#"{{"version":2,"id":9,"operation":{{"type":"flatpak_updates",{field}}}}}"#
+            );
+            assert_eq!(
+                decode_request(body.as_bytes()).err().map(|e| e.code),
+                Some(ErrorCode::UnsupportedOperation)
+            );
+        }
         let preview =
             decode_request(br#"{"version":2,"id":10,"operation":{"type":"upgrade_preview"}}"#)?;
         assert!(matches!(preview.operation, Operation::UpgradePreview {}));
         for (input, code) in [
             ("{}", ErrorCode::MalformedRequest),
             ("not json", ErrorCode::MalformedRequest),
+            (
+                r#"{"version":2,"id":1,"operation":{"type":"updates","type":"flatpak_updates"}}"#,
+                ErrorCode::UnsupportedOperation,
+            ),
+            (
+                r#"{"version":2,"id":1,"operation":{"type":"installed","query":{"limit":9,"limit":1}}}"#,
+                ErrorCode::UnsupportedOperation,
+            ),
             (
                 r#"{"version":2,"id":1,"operation":{"type":"upgrade_preview","apply":true}}"#,
                 ErrorCode::UnsupportedOperation,

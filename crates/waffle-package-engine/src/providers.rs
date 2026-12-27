@@ -7,8 +7,9 @@ use crate::{
 use std::sync::Arc;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{
-    InstallationScope, InstalledPackage, PackageCandidate, PackageSource, PackageUpdate,
-    UpgradeAddition, UpgradePreview, UpgradeRemoval, UpgradeReplacement, validate_id,
+    FlatpakUpdates, InstallationScope, InstalledPackage, PackageCandidate, PackageSource,
+    PackageUpdate, UpgradeAddition, UpgradePreview, UpgradeRemoval, UpgradeReplacement,
+    validate_id,
 };
 
 /// Native read-only provider, with an injectable command boundary.
@@ -160,6 +161,27 @@ impl Provider for NativeProvider {
             }
             let output = self.runner.run(ReadCommand::PacmanUpdates).await?;
             parse_pacman_updates(&output)
+        })
+    }
+    fn flatpak_updates(&self) -> Task<'_, FlatpakUpdates> {
+        Box::pin(async move {
+            let remote = self.remote.as_ref().ok_or_else(unavailable)?;
+            let scope = self.scope;
+            let candidates = self
+                .runner
+                .run(ReadCommand::FlatpakUpdates {
+                    remote: remote.clone(),
+                    scope,
+                })
+                .await?;
+            let installed = if candidates.is_empty() {
+                String::new()
+            } else {
+                self.runner
+                    .run(ReadCommand::FlatpakActive { scope })
+                    .await?
+            };
+            crate::flatpak_updates::compare(&candidates, &installed, remote, scope)
         })
     }
     fn upgrade_preview(&self) -> Task<'_, UpgradePreview> {

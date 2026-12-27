@@ -59,6 +59,11 @@ impl Service {
                 .updates()
                 .await
                 .map(|results| Data::Updates { results }),
+            Operation::FlatpakUpdates {} => self
+                .engine
+                .flatpak_updates()
+                .await
+                .map(|results| Data::FlatpakUpdates { results }),
             Operation::UpgradePreview {} => self
                 .engine
                 .upgrade_preview()

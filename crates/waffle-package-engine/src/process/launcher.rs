@@ -237,6 +237,8 @@ mod tests {
             r#"{"Read":{"PacmanMetadata":{"id":"--sync"}}}"#,
             r#"{"Read":{"PacmanMetadata":{"id":"core/bash","exec":"test"}}}"#,
             r#"{"Read":{"FlatpakCatalog":{"scope":"user","remote":"../other"}}}"#,
+            r#"{"Read":{"FlatpakUpdates":{"scope":"user","remote":"--refresh"}}}"#,
+            r#"{"Read":{"FlatpakActive":{"scope":"system","apply":true}}}"#,
             r#"{"Read":{"PacmanInstall":"bash"}}"#,
             r#"{"Preview":{"path":"/bin/other"}}"#,
             r#"{"exec":"/usr/bin/pacman"}"#,

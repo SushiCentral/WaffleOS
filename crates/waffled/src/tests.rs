@@ -13,6 +13,12 @@ impl CommandRunner for Fixture {
         Box::pin(async move {
             match command {
                 ReadCommand::PacmanInstalled => Ok("zlib 1:1.3-1\nbash 5.3-1\n".into()),
+                ReadCommand::FlatpakUpdates { remote, .. } if remote == "example" => {
+                    Ok("app/org.example.Calculator/x86_64/stable\texample\t123456789abc\n".into())
+                }
+                ReadCommand::FlatpakActive { .. } => {
+                    Ok("org.example.Calculator/x86_64/stable\texample\t000000000001\n".into())
+                }
                 ReadCommand::PacmanUpdates => Ok("bash 5.3-1 -> 5.3-2\n".into()),
                 ReadCommand::PacmanSearch { .. } => Ok("core/bash 5.3-1\n    GNU shell\n".into()),
                 ReadCommand::PacmanMetadata { .. } => Ok(
@@ -40,7 +46,13 @@ impl CommandRunner for Fixture {
     }
 }
 fn service() -> Result<Arc<Service>> {
-    let engine = PackageEngine::new(vec![Arc::new(NativeProvider::pacman(Arc::new(Fixture)))])?;
+    let engine = PackageEngine::new(vec![
+        Arc::new(NativeProvider::pacman(Arc::new(Fixture))),
+        Arc::new(NativeProvider::flatpak(
+            "example".into(),
+            Arc::new(Fixture),
+        )?),
+    ])?;
     Ok(Arc::new(Service::new(Arc::new(engine), 1000)))
 }
 
@@ -51,6 +63,7 @@ async fn read_only_vertical_slice_over_framed_transport()
         Operation::Health {},
         Operation::SystemInfo {},
         Operation::Updates {},
+        Operation::FlatpakUpdates {},
         Operation::UpgradePreview {},
         Operation::Search {
             query: waffle_system_api::packages::PackageQuery {
@@ -90,6 +103,21 @@ async fn read_only_vertical_slice_over_framed_transport()
             return Err("Unexpected service failure".into());
         };
         match (operation, data) {
+            (Operation::FlatpakUpdates {}, Data::FlatpakUpdates { results }) => {
+                assert_eq!(
+                    results.scope,
+                    waffle_system_api::packages::InstallationScope::System
+                );
+                assert_eq!(results.remote, "example");
+                assert!(!results.truncated);
+                assert_eq!(results.packages.len(), 1);
+                assert_eq!(
+                    results.packages[0].id,
+                    "org.example.Calculator/x86_64/stable"
+                );
+                assert_eq!(results.packages[0].installed_commit_prefix, "000000000001");
+                assert_eq!(results.packages[0].available_commit_prefix, "123456789abc");
+            }
             (Operation::Updates {}, Data::Updates { results }) => {
                 assert_eq!(results.packages.len(), 1);
                 assert_eq!(results.packages[0].name, "bash");

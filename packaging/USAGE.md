@@ -25,6 +25,8 @@ waffle-client updates
 waffle-client upgrade-preview
 # Optional, requires Flatpak
 waffle-client installed flatpak
+# Requires an existing configured Flatpak remote
+waffle-client updates flatpak
 ```
 
 The user service requires cgroup v2 and systemd delegation for native reads.

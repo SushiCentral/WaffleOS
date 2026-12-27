@@ -71,6 +71,8 @@ cargo run --locked -p waffle-client -- installed system
 cargo run --locked -p waffle-client -- installed system 100
 # Optional, requires Flatpak
 cargo run --locked -p waffle-client -- installed flatpak
+# Requires an existing configured remote
+cargo run --locked -p waffle-client -- updates flatpak
 ```
 
 These commands read existing system databases and do not install or refresh
@@ -86,7 +88,11 @@ does not authorize any changes.
 
 Flatpak inventory needs the Flatpak tool and reads the system installation by
 default. Set `flatpak_scope = "user"` to select the daemon owner's installation.
-Catalog search and metadata require an existing remote in the selected scope.
+Catalog search, metadata and `updates flatpak` require an existing remote
+in the selected scope. The latter shows available app updates with abbreviated
+installed and available commits. Cached data can be stale. No runtime or
+other remote is included. If a previous API 2 daemon reports an unsupported
+operation, restart it after updating both binaries.
 WaffleOS never adds a remote.
 See [Development](docs/DEVELOPMENT.md) for config details and lifecycle guidance.
 
@@ -108,6 +114,7 @@ test the portable Rust workspace.
 | Linux Unix socket, same-user kernel credentials, private runtime directory | Implemented; socket, permissions and lifecycle checks pass |
 | pacman and Flatpak catalogs | Search and metadata for pacman and one configured Flatpak remote. See [dated cache tests](docs/TESTING.md). |
 | Installed packages | Paged Arch and Flatpak inventory with explicit installation scope |
+| Flatpak application updates | Read cached candidates for the selected scope and remote with `updates flatpak` |
 | Arch updates and full-upgrade preview | Read existing repository data without applying a plan |
 | Transaction review and journal | Separate library with exact plan review, journal replay and read-only reconciliation |
 | User Flatpak transactions | Opt-in [signed fixture in QEMU](validation/arch/README.md#per-user-flatpak-transaction-guest) for install, update, removal, progress after reconnecting and partial failure recovery checks |

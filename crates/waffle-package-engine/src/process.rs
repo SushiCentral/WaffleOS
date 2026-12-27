@@ -40,6 +40,18 @@ pub enum ReadCommand {
         /// Explicit system or daemon-owner user namespace.
         scope: InstallationScope,
     },
+    /// Ask Flatpak which app updates it sees in one configured catalog.
+    FlatpakUpdates {
+        /// Configured remote, validated again by the launcher.
+        remote: String,
+        /// Explicit system or daemon-owner user namespace.
+        scope: InstallationScope,
+    },
+    /// Read active app commits for comparison with pending updates.
+    FlatpakActive {
+        /// Same installation used by the cached listing.
+        scope: InstallationScope,
+    },
     /// Enumerate applications in one local Flatpak installation, without a catalog.
     FlatpakInstalled {
         /// Explicit system or daemon-owner user namespace.
@@ -119,6 +131,32 @@ impl ReadCommand {
                     ],
                 ))
             }
+            Self::FlatpakUpdates { remote, scope } => {
+                if !valid_remote(remote) {
+                    return Err(WaffleError::new(
+                        ErrorCode::InvalidInput,
+                        "Invalid configured Flatpak remote.",
+                    ));
+                }
+                Ok(("/usr/bin/flatpak", vec![
+                    scope_arg(*scope).into(),
+                    "remote-ls".into(),
+                    "--cached".into(),
+                    "--updates".into(),
+                    "--app".into(),
+                    "--all".into(),
+                    "--columns=ref:full,origin:full,commit:full".into(),
+                    "--".into(),
+                    remote.clone(),
+                ]))
+            }
+            Self::FlatpakActive { scope } => Ok(("/usr/bin/flatpak", vec![
+                scope_arg(*scope).into(),
+                "list".into(),
+                "--app".into(),
+                "--all".into(),
+                "--columns=ref:full,origin:full,active:full".into(),
+            ])),
             Self::FlatpakInstalled { scope } => Ok((
                 "/usr/bin/flatpak",
                 vec![
@@ -166,6 +204,37 @@ mod tests {
             Duration::from_secs(2),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn flatpak_update_warning_never_looks_like_success() {
+        for operation in [
+            ReadCommand::FlatpakUpdates {
+                remote: "example".into(),
+                scope: InstallationScope::User,
+            },
+            ReadCommand::FlatpakActive {
+                scope: InstallationScope::System,
+            },
+        ] {
+            let result = run_process(
+                "/usr/bin/python3",
+                &[
+                    "-c".into(),
+                    PACMAN_UPDATES_FIXTURE_SCRIPT.into(),
+                    String::new(),
+                    "warning: unavailable".into(),
+                    "0".into(),
+                ],
+                &operation,
+                Duration::from_secs(2),
+            )
+            .await;
+            assert_eq!(
+                result.err().map(|error| error.code),
+                Some(ErrorCode::BackendFailure)
+            );
+        }
     }
 
     const PREVIEW_FIXTURE_SCRIPT: &str = "import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write(sys.argv[2]); sys.exit(int(sys.argv[3]))";
@@ -1026,6 +1095,15 @@ async fn run_process(
                 "Pacman repository data is unavailable.",
             ));
         }
+        return Err(crate::backend_failure());
+    }
+    // A warning about an unavailable summary must not look like an empty
+    // successful update check. Never send raw native diagnostics over IPC.
+    if matches!(
+        operation,
+        ReadCommand::FlatpakUpdates { .. } | ReadCommand::FlatpakActive { .. }
+    ) && !stderr.is_empty()
+    {
         return Err(crate::backend_failure());
     }
     if !status.success() && !empty_search && !empty_updates {

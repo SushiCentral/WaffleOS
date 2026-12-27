@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Read-only package engine. No transaction or elevation entry point exists.
+mod flatpak_updates;
 pub mod process;
 mod providers;
 
@@ -7,9 +8,9 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio::sync::Semaphore;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{
-    InstallationScope, InstalledPackage, InstalledQuery, InstalledResults, MAX_PACKAGE_UPDATES,
-    PackageCandidate, PackageQuery, PackageSource, PackageUpdate, PackageUpdates, ProviderFailure,
-    SearchResults, UpgradePreview, validate_id,
+    FlatpakUpdates, InstallationScope, InstalledPackage, InstalledQuery, InstalledResults,
+    MAX_PACKAGE_UPDATES, PackageCandidate, PackageQuery, PackageSource, PackageUpdate,
+    PackageUpdates, ProviderFailure, SearchResults, UpgradePreview, validate_id,
 };
 
 pub use providers::NativeProvider;
@@ -31,6 +32,10 @@ pub trait Provider: Send + Sync {
     }
     /// List cached system repository updates when supported by this provider.
     fn updates(&self) -> Task<'_, Vec<PackageUpdate>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// Read app update candidates from a configured remote. No inventory-only fallback.
+    fn flatpak_updates(&self) -> Task<'_, FlatpakUpdates> {
         Box::pin(async { Err(unavailable()) })
     }
     /// Resolve a complete read-only upgrade plan from existing local metadata.
