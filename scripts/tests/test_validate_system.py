@@ -96,10 +96,13 @@ class SystemRunnerSafetyTests(unittest.TestCase):
     def test_authorized_upgrade_requires_both_signatures_before_journaling(self):
         signatures = {"database": "required", "package": "required",
                       "missing_and_mismatched_refused": True, "before_journal_and_progress": True}
+        cache = ["PGPSIG", "CSIZE", "ISIZE", "ARCH", "missing-archive"]
         for evidence, expected in [({}, 1), ({"signatures": {}}, 1),
                                    ({"signatures": {**signatures, "database": "optional"}}, 1),
                                    ({"signatures": {**signatures, "before_journal_and_progress": False}}, 1),
-                                   ({"signatures": signatures}, 0)]:
+                                   ({"signatures": signatures}, 1),
+                                   ({"signatures": signatures, "cache_refusals_before_commit": cache[:-1]}, 1),
+                                   ({"signatures": signatures, "cache_refusals_before_commit": cache}, 0)]:
             result = validation.subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps({"status": "passed", "observations": evidence}), stderr="")
             with self.subTest(evidence=evidence), patch.object(validation, "require_guest"), patch.object(

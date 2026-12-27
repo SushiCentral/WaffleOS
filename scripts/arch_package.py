@@ -23,7 +23,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
 LICENSE_DIRECTORY = ROOT / "target/waffle-licenses"
-SOURCE_SUFFIXES = {".rs", ".c", ".toml", ".lock", ".md", ".txt", ".json", ".py", ".service", ".in"}
+SOURCE_SUFFIXES = {".rs", ".c", ".h", ".toml", ".lock", ".md", ".txt", ".json", ".py", ".service", ".in"}
 # This is the reviewed license set of the current Linux binary dependency graph.
 # Changes fail packaging until the inventory and PKGBUILD are reviewed together.
 LICENSE_CHOICES = {

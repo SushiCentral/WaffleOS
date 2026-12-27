@@ -1610,7 +1610,8 @@ static bool install_vm_options(alpm_handle_t *handle,
 	}
 	int result = alpm_option_set_cachedirs(handle, cachedirs);
 	alpm_list_free(cachedirs);
-	return result == 0 && alpm_option_set_hookdirs(handle, NULL) == 0;
+	return result == 0 && alpm_option_set_hookdirs(handle, NULL) == 0 &&
+		alpm_option_set_checkspace(handle, 1) == 0;
 }
 
 static int read_approved_input(char **output, size_t *output_length)
@@ -1676,49 +1677,7 @@ static bool plan_matches_approved(struct output_plan *plan,
 	return offset == approved_length;
 }
 
-static bool vm_cache_matches_transaction_packages(alpm_handle_t *handle)
-{
-	for(alpm_list_t *node = alpm_trans_get_add(handle); node != NULL; node = node->next) {
-		alpm_pkg_t *package = node->data;
-		const char *filename = alpm_pkg_get_filename(package);
-		const char *expected = alpm_pkg_get_sha256sum(package);
-		if(alpm_pkg_get_origin(package) != ALPM_PKG_FROM_SYNCDB ||
-			!field_ok(filename, MAX_PACKAGE_FIELD, false) ||
-			strchr(filename, '/') != NULL || strcmp(filename, ".") == 0 ||
-			strcmp(filename, "..") == 0 || !sha256_field_ok(expected)) {
-			return false;
-		}
-		char path[MAX_PATH_FIELD + MAX_PACKAGE_FIELD + 2U];
-		if(!path_join(path, sizeof(path), VM_CACHE_PATH, filename) ||
-			!secure_root_file(path)) {
-			return false;
-		}
-		char *actual = alpm_compute_sha256sum(path);
-		bool matches = actual != NULL && strcmp(actual, expected) == 0;
-		free(actual);
-		if(!matches) {
-			return false;
-		}
-		/* Verify the detached signature before creating an in-progress
-		 * journal. libalpm also verifies the signed repository package on
-		 * commit. A digest alone cannot establish a trusted publisher. */
-		char signature[sizeof(path) + 4U];
-		int written = snprintf(signature, sizeof(signature), "%s.sig", path);
-		alpm_pkg_t *local = NULL;
-		if(written < 0 || (size_t)written >= sizeof(signature) ||
-			!secure_root_file(signature) || alpm_pkg_get_base64_sig(package) == NULL ||
-			alpm_pkg_load(handle, path, 1, ALPM_SIG_PACKAGE, &local) != 0 || local == NULL) {
-			return false;
-		}
-		bool same = alpm_pkg_get_name(local) != NULL && alpm_pkg_get_version(local) != NULL &&
-			strcmp(alpm_pkg_get_name(local), alpm_pkg_get_name(package)) == 0 &&
-			strcmp(alpm_pkg_get_version(local), alpm_pkg_get_version(package)) == 0;
-		if(alpm_pkg_free(local) != 0 || !same) {
-			return false;
-		}
-	}
-	return true;
-}
+#include "vm_cache.h"
 
 static bool vm_sync_database_sha256(char output[65])
 {

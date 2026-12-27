@@ -470,6 +470,9 @@ def authorized_upgrade_guest() -> int:
             "database": "required", "package": "required", "missing_and_mismatched_refused": True,
             "before_journal_and_progress": True,
         }, "Missing authorized upgrade signature evidence.")
+        native.require(fixture["observations"].get("cache_refusals_before_commit")
+                       == ["PGPSIG", "CSIZE", "ISIZE", "ARCH", "missing-archive"],
+                       "Missing signed cache consistency evidence.")
         report["observations"] = fixture["observations"]
         report["status"] = "passed"
         return 0

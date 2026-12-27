@@ -243,6 +243,10 @@ def database_desc(version: str, archive: Path, package_bytes: bytes, digest: str
 
 def write_repo_database(version: str, archive: Path, package_bytes: bytes, digest: str, installed_size: int) -> None:
     contents = database_desc(version, archive, package_bytes, digest, installed_size)
+    write_signed_metadata(version, contents)
+
+
+def write_signed_metadata(version: str, contents: bytes) -> None:
     database_bytes = io.BytesIO()
     with tarfile.open(fileobj=database_bytes, mode="w:gz", format=tarfile.USTAR_FORMAT) as database:
         entry = tarfile.TarInfo(f"{PACKAGE}-{version}/desc")
@@ -273,7 +277,7 @@ def write_config() -> None:
                 f"GPGDir = {GPGDIR}",
                 f"CacheDir = {CACHEDIR}",
                 "LogFile = /dev/null",
-                "Architecture = any",
+                "Architecture = x86_64",
                 "SigLevel = Required TrustedOnly",
                 "LocalFileSigLevel = Required TrustedOnly",
                 "",
@@ -919,6 +923,54 @@ def verify_signature_refusals(helper: Path, approved: bytes, package: Path, othe
             "before_journal_and_progress": True}
 
 
+def verify_cache_consistency(helper: Path, approved: bytes, package: tuple, other: Path) -> list[str]:
+    """Resign conflicting metadata for a real, unchanged signed archive."""
+    require_guest()
+    archive, payload, digest, size = package
+    original = database_desc("2.0-1", *package)
+    alternate = base64.b64encode(Path(f"{other}.sig").read_bytes())
+    cases = {
+        "PGPSIG": alternate,
+        "CSIZE": str(len(payload) + 1).encode("ascii"),
+        "ISIZE": str(size + 1).encode("ascii"),
+        # Both x86_64 and any are accepted by this guest. Only the latter
+        # matches .PKGINFO in the signed package.
+        "ARCH": b"x86_64",
+    }
+    checked = []
+    try:
+        for field, replacement in cases.items():
+            header = b"%" + field.encode("ascii") + b"%\n"
+            require(original.count(header) == 1, "Missing package metadata fixture field.")
+            prefix, _, tail = original.partition(header)
+            value, _, suffix = tail.partition(b"\n")
+            require(value != replacement and bool(suffix), "Invalid disagreement fixture.")
+            write_signed_metadata("2.0-1", prefix + header + replacement + b"\n" + suffix)
+            require(approved_plan(helper, "waffle", "1.0-1", "2.0-1", digest) == approved,
+                    f"{field} mismatch changed the approval identity.")
+            assert_progress_rejected_without_changes(helper, approved, STATUS_UNAVAILABLE)
+            require(not any(os.path.lexists(path) for path in (JOURNAL, JOURNAL_TEMP, LOCK)),
+                    f"{field} mismatch left a journal or database lock.")
+            checked.append(field)
+    finally:
+        write_signed_metadata("2.0-1", original)
+
+    cached = CACHEDIR / archive.name
+    held = CACHEDIR / "held-archive"
+    require(not os.path.lexists(held), "Unexpected temporary archive.")
+    cached.rename(held)
+    try:
+        assert_progress_rejected_without_changes(helper, approved, STATUS_UNAVAILABLE)
+        require(not any(os.path.lexists(path) for path in (JOURNAL, JOURNAL_TEMP, LOCK, cached)),
+                "Missing archive triggered a fetch or left transaction state.")
+        checked.append("missing-archive")
+    finally:
+        held.rename(cached)
+    require(package_query() == "1.0-1" and cached.read_bytes() == payload,
+            "Cache refusal changed package state.")
+    return checked
+
+
 def guest(helper_arg: Path) -> dict:
     require_guest()
     user = require_fixture_user()
@@ -966,6 +1018,9 @@ def guest(helper_arg: Path) -> dict:
         observations["other_user_sudo_denied"] = "passed"
         observations["other_user_progress_sudo_denied"] = "passed"
         observations["signatures"] = verify_signature_refusals(helper, approved_v2, version2[0], version3[0])
+
+        observations["cache_refusals_before_commit"] = verify_cache_consistency(
+            helper, approved_v2, version2, version3[0])
 
         wrong_digest_lines = approved_v2.decode("ascii").splitlines()
         digest_row = next(line for line in wrong_digest_lines if line.startswith(f"sha256\t{PACKAGE}\t"))
