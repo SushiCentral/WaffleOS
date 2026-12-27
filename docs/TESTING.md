@@ -30,6 +30,14 @@ The [delegated cgroup test](validation/backend-cgroup-2026-12-27.json)
 ran under a transient systemd unit as the ordinary test user. Detached
 descendants were removed on completion, timeout, overflow and cancellation.
 
+A [clean makepkg build](validation/arch-package-2026-12-27.json) passed
+the exact manifest and unit checks, including 98 archive files and notices
+for 48 dependencies. Its SHA-256 matches the archive used for the
+[repeat API upgrade](validation/system-vm-manifest-upgrade-2026-12-27.json).
+The [follow-up container](validation/flatpak-reviewed-2026-12-27.json)
+covered full-plan approval, omitted-permission refusal, per-ref deltas
+and separate app and global override checks.
+
 The [signed upgrade guest](validation/vm-authorized-upgrade-2026-12-27.json)
 uses a disposable signing identity and a separate public keyring. It rejected
 missing and mismatched package and database signatures before the commit
