@@ -17,6 +17,9 @@ RestrictRealtime=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Own a separate cgroup for each read-only package tool, including detached children.
+Delegate=yes
+Environment=WAFFLE_DELEGATE_READS=1
 KillMode=control-group
 TimeoutStopSec=10s
 Restart=no

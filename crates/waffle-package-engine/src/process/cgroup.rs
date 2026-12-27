@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Test-only ownership of one child in a delegated cgroup-v2 subtree.
+//! Own one delegated cgroup-v2 child for a read-only command.
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
+    os::unix::{fs::MetadataExt, io::AsRawFd},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -10,14 +11,15 @@ use std::{
 };
 
 static NEXT_CGROUP_ID: AtomicU64 = AtomicU64::new(1);
-const CHILD_PREFIX: &str = "waffle-backend-";
+pub(super) const CHILD_PREFIX: &str = "waffle-backend-";
 const CLEANUP_LIMIT: Duration = Duration::from_secs(2);
 
 /// One uniquely created child cgroup. Its parent is never a cleanup target.
 pub(super) struct CgroupScope {
     parent: PathBuf,
     directory: PathBuf,
-    kill_file: PathBuf,
+    inode: u64,
+    kill_file: File,
     cleanup_attempted: bool,
 }
 
@@ -65,20 +67,17 @@ impl CgroupScope {
                             return Err(error);
                         }
                     };
-                    let kill_file = match resolved.join("cgroup.kill").canonicalize() {
-                        Ok(path)
-                            if path.parent() == Some(resolved.as_path())
-                                && path.file_name().is_some_and(|name| name == "cgroup.kill") =>
-                        {
-                            path
-                        }
-                        Ok(_) => {
-                            let _ = fs::remove_dir(&resolved);
-                            return Err(io::Error::new(
-                                io::ErrorKind::PermissionDenied,
-                                "resolved cgroup.kill path escaped its owned child",
-                            ));
-                        }
+                    // Pin cgroup.kill before spawning. Never re-open a name that
+                    // another process may have replaced while this command ran.
+                    let opened = (|| {
+                        let owned = File::open(&resolved)?;
+                        let inode = owned.metadata()?.ino();
+                        let kill = interface(&owned, "cgroup.kill")?;
+                        verify_inode(&resolved, inode)?;
+                        Ok((inode, kill))
+                    })();
+                    let (inode, kill_file) = match opened {
+                        Ok(owned) => owned,
                         Err(error) => {
                             let _ = fs::remove_dir(&resolved);
                             return Err(error);
@@ -87,6 +86,7 @@ impl CgroupScope {
                     return Ok(Self {
                         parent,
                         directory: resolved,
+                        inode,
                         kill_file,
                         cleanup_attempted: false,
                     });
@@ -99,6 +99,10 @@ impl CgroupScope {
             io::ErrorKind::AlreadyExists,
             "could not allocate a unique backend cgroup child",
         ))
+    }
+
+    pub(super) fn inode(&self) -> u64 {
+        self.inode
     }
 
     pub(super) fn directory(&self) -> &Path {
@@ -118,11 +122,11 @@ impl CgroupScope {
         }
         if self.directory.parent() != Some(self.parent.as_path())
             || self.directory == Path::new("/sys/fs/cgroup")
-            || self.kill_file.parent() != Some(self.directory.as_path())
             || self
-                .kill_file
+                .directory
                 .file_name()
-                .is_none_or(|name| name != "cgroup.kill")
+                .and_then(|s| s.to_str())
+                .is_none_or(|name| !name.starts_with(CHILD_PREFIX))
         {
             self.cleanup_attempted = true;
             return Err(io::Error::new(
@@ -133,20 +137,19 @@ impl CgroupScope {
         let deadline = Instant::now() + CLEANUP_LIMIT;
         let mut last_error = None;
         loop {
-            match OpenOptions::new().write(true).open(&self.kill_file) {
-                Ok(mut kill) => {
-                    if let Err(error) = kill.write_all(b"1") {
-                        last_error = Some(error);
-                    }
-                }
+            match verify_inode(&self.directory, self.inode) {
+                Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if !self.directory.exists() {
-                        self.cleanup_attempted = true;
-                        return Ok(());
-                    }
-                    last_error = Some(error);
+                    self.cleanup_attempted = true;
+                    return Ok(());
                 }
-                Err(error) => last_error = Some(error),
+                Err(error) => {
+                    self.cleanup_attempted = true;
+                    return Err(error);
+                }
+            }
+            if let Err(error) = self.kill_file.write_all(b"1") {
+                last_error = Some(error);
             }
             match self.populated() {
                 Ok(false) => match fs::remove_dir(&self.directory) {
@@ -183,10 +186,52 @@ impl CgroupScope {
             .lines()
             .find_map(|line| {
                 let (key, value) = line.split_once(' ')?;
-                (key == "populated").then(|| value == "1")
+                match (key, value) {
+                    ("populated", "0") => Some(false),
+                    ("populated", "1") => Some(true),
+                    _ => None,
+                }
             })
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing populated field"))
     }
+}
+
+fn interface(directory: &File, name: &str) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/self/fd/{}/{name}", directory.as_raw_fd()))
+}
+
+fn verify_inode(directory: &Path, inode: u64) -> io::Result<()> {
+    let entry = directory.symlink_metadata()?;
+    if !entry.is_dir() || entry.ino() != inode {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "delegated child changed",
+        ));
+    }
+    Ok(())
+}
+
+/// Only the child process calls this, before executing any backend code.
+pub(super) fn join(directory: &Path, inode: u64) -> io::Result<()> {
+    let pinned = File::open(directory)?;
+    verify_inode(directory, inode)?;
+    if pinned.metadata()?.ino() != inode {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "wrong cgroup"));
+    }
+    interface(&pinned, "cgroup.procs")?.write_all(b"0")?;
+    let relative = directory
+        .strip_prefix("/sys/fs/cgroup")
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    let membership = fs::read_to_string("/proc/self/cgroup")?;
+    if membership.trim_end() != format!("0::/{}", relative.display()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "placement failed",
+        ));
+    }
+    verify_inode(directory, inode)
 }
 
 impl Drop for CgroupScope {

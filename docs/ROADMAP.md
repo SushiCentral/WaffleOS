@@ -105,9 +105,9 @@ test binaries. The normal Arch package runs the read-only daemon.
    before boot. The [December rerun](TESTING.md) completed the transition.
 2. Extend catalog checks across user and system installations, with explicit
    remote selection and no silent changes to remote configuration.
-3. Integrate delegated cgroup ownership with the packaged service and define
-   transaction ownership, interruption handling and recovery before enabling
-   production mutations.
+3. Exercise the packaged reader's per-command control groups across more user
+   sessions. Define independent transaction ownership, interruption handling
+   and recovery before enabling production mutations.
 4. Extend per-user Flatpak review and reconciliation beyond the fixed test
    repository. Verify coordination during deployment, handle partial changes
    beyond an absent app and cover more permission overrides before exposing writable

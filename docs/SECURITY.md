@@ -58,12 +58,16 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
 - Each backend starts in a dedicated process group. While the leader remains
   owned, timeout, output failure and future cancellation kill that group before
   dropping/reaping the leader. Native tests prove both a leader and its child
-  stop running. This is not arbitrary process-tree supervision: a descendant
-  that deliberately detaches or outlives a reaped leader needs cgroup ownership.
-  The [QEMU cgroup prototype](validation/backend-cgroup-2026-11-30.json) proved
-  cleanup for detached sessions that stay in their delegated cgroup. It runs
-  through the opt-in test fixture.
-  Future mutations still require transaction-aware cancellation and recovery.
+  stop running. The packaged user unit also delegates one cgroup v2 child
+  per read. The launcher checks the ordinary UID, matching service subtree,
+  parent PID in the child name, directory identity and final membership.
+  The supervisor holds a handle to that child's kill interface. It never
+  opens the service parent for termination. Commands stay fixed, validated
+  and read-only. A peer cannot supply a launcher argument or cgroup path.
+  Direct development runs use only process groups. A process that has
+  permission to move elsewhere can escape a delegated subtree. This is
+  lifetime management for trusted tools. It provides no sandbox against
+  the service owner. Mutations need their own cancellation and recovery.
 - Pacman reads may race external package/database activity and return errors.
   There is no global database lock or recovery contract here.
 - Installed inventory is bounded to 100 items per response and uses the same read

@@ -3,9 +3,13 @@
 use waffle_config::Config;
 use waffle_core::{ErrorCode, Result, WaffleError};
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
-    match start().await {
+fn main() -> std::process::ExitCode {
+    // Join the owned child before initializing a runtime or opening IPC.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--delegated-read")) {
+        return waffle_package_engine::process::run_delegated_read();
+    }
+    match start() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -14,6 +18,7 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
+#[tokio::main]
 async fn start() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && args[0] == "--version" {

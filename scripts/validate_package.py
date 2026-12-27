@@ -72,6 +72,11 @@ def inspect_package(archive: Path, stage: Path) -> dict:
     for record in inventory["rust_standard_library"]["files"]:
         validate_arch.require(hashlib.sha256((notices / record["path"]).read_bytes()).hexdigest() == record["sha256"], "A packaged Rust standard-library notice failed its hash check.")
     unit = stage / "usr/lib/systemd/user/waffled.service"
+    directives = unit.read_text(encoding="utf-8").splitlines()
+    validate_arch.require(all(directives.count(setting) == 1 for setting in (
+        "Delegate=yes", "Environment=WAFFLE_DELEGATE_READS=1", "KillMode=control-group",
+        "NoNewPrivileges=yes", "ExecStart=/usr/bin/waffled")),
+        "Packaged unit lost read delegation or privilege controls.")
     # Offline verification against the staged executable path, not /usr on this host.
     verified_unit = stage.parent / "waffled.service"
     verified_unit.write_text(unit.read_text().replace("ExecStart=/usr/bin/waffled", "ExecStart=" + str(stage / "usr/bin/waffled")), encoding="utf-8")

@@ -10,6 +10,7 @@ This is not an installer or OS image.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
 import json
@@ -215,6 +216,81 @@ def verify_upgrade_restart(previous_client: Path, before: str, old_api: int,
     }
 
 
+def delegated_unit(raw: str) -> Path:
+    """Only inspect the disposable user's exact service cgroup."""
+    match = re.fullmatch(
+        r"0::(/user\.slice/user-10001\.slice/user@10001\.service/"
+        r"(?:[a-zA-Z0-9_@.-]+\.slice/)*waffled\.service)\n?", raw)
+    native.require(match is not None, "Unexpected packaged service cgroup.")
+    return Path("/sys/fs/cgroup") / match[1][1:]
+
+
+def active_reader(parent: Path, pid: int, executable: str) -> bool:
+    """A worker may exit between directory enumeration and reading procfs."""
+    for group in parent.glob(f"waffle-backend-{pid}-*"):
+        native.require(re.fullmatch(rf"waffle-backend-{pid}-[1-9][0-9]*", group.name)
+                       and not group.is_symlink(), "Unexpected service child.")
+        try:
+            members = (group / "cgroup.procs").read_text().splitlines()
+        except FileNotFoundError:
+            continue
+        for value in members:
+            native.require(value.isdecimal() and int(value) > 1 and int(value) != pid,
+                           "Unexpected service child member.")
+            proc = Path("/proc") / value
+            try:
+                if (proc / "exe").readlink() != Path(executable):
+                    continue
+                uid = (proc / "status").read_text()
+                membership = (proc / "cgroup").read_text().strip()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            native.require("Uid:\t10001\t10001\t10001\t10001" in uid and "NoNewPrivs:\t1" in uid
+                           and membership == f"0::/{group.relative_to('/sys/fs/cgroup')}",
+                           "Backend escaped the delegated user context.")
+            return True
+    return False
+
+
+def verify_delegated_reader() -> dict:
+    """Observe a real pacman process in a short-lived service child."""
+    pid = int(unit("show", "waffled.service", "-p", "MainPID", "--value").stdout)
+    native.require(pid > 1, "Missing service process.")
+    parent = delegated_unit(Path(f"/proc/{pid}/cgroup").read_text())
+    native.require(parent.resolve(strict=True) == parent
+                   and unit("show", "waffled.service", "-p", "Delegate", "--value").stdout.strip() == "yes",
+                   "The installed service lacks cgroup delegation.")
+    native.require(not list(parent.glob("waffle-backend-*")), "A child remains before a read.")
+    # The search scans extra.db and lasts long enough to observe under TCG.
+    # Retry only this read if the tool exits before the first sample.
+    observed = False
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for _ in range(3):
+            request = pool.submit(user_cli, "search", "system", "bash")
+            while not request.done() and not observed:
+                observed = active_reader(parent, pid, "/usr/bin/pacman")
+                if not observed:
+                    time.sleep(0.025)
+            native.require(bool(request.result()["results"]["candidates"]),
+                           "Delegated native search returned no results.")
+            native.require(not list(parent.glob("waffle-backend-*")),
+                           "Read returned before its cgroup was removed.")
+            if observed:
+                break
+    native.require(observed, "Could not observe pacman inside the delegated child.")
+    native.require(delegated_unit(Path(f"/proc/{pid}/cgroup").read_text()) == parent,
+                   "The reader moved the daemon itself.")
+    # Invoking the internal child entry point outside the unit cannot place
+    # a process or supply an executable, even from the same ordinary account.
+    refused = user_command("/usr/bin/waffled", "--delegated-read", "waffle-backend-1-1",
+                           "1", '{"Read":"PacmanInstalled"}', ok=False)
+    native.require(refused.returncode == 125 and not refused.stdout and not refused.stderr,
+                   "The private launcher did not reject a direct invocation.")
+    user_cli("health")
+    return {"pacman_observed": True, "no_new_privileges": True, "child_removed": True,
+            "same_daemon": True, "direct_launcher": "refused"}
+
+
 def guest(*, check_upgrade: bool = False) -> int:
     # Refusals must not enter cleanup/report paths that invoke guest tools.
     require_guest()
@@ -256,7 +332,12 @@ def guest(*, check_upgrade: bool = False) -> int:
         wait_service()
         observations["tcg_read_deadlines"] = {"backend_ms": 15000, "request_ms": 40000, "product_defaults_changed": False}
         native.require(user_cli("metadata", "system", "core/bash")["package"]["id"] == "core/bash", "Native metadata mismatch.")
-        native.require(bool(user_cli("search", "system", "bash")["results"]["candidates"]), "Native search returned no results.")
+        if check_upgrade:
+            # Pre-upgrade packages can predate delegation.
+            native.require(bool(user_cli("search", "system", "bash")["results"]["candidates"]),
+                           "Native search returned no results.")
+        else:
+            observations["delegated_reader"] = verify_delegated_reader()
         observations["installed_systemd_user_service_and_reads"] = "passed"
         pid = int(unit("show", "waffled.service", "-p", "MainPID", "--value").stdout)
         status = Path(f"/proc/{pid}/status").read_text()
@@ -329,6 +410,7 @@ def guest(*, check_upgrade: bool = False) -> int:
             observations["package_upgrade"] = verify_upgrade_restart(
                 previous_client, before, old_api, expected_upgrade, observations,
             )
+            observations["delegated_reader"] = verify_delegated_reader()
         else:
             observations["package_upgrade"] = "not tested (no second version supplied)"
         unit("stop", "waffled.service")
@@ -470,7 +552,9 @@ def outer(
     # Every run gets a fresh directory; partially provisioned roots are preserved.
     workspace.mkdir(mode=0o755, parents=True)
     print(f"VM evidence directory: {workspace}", flush=True)
-    use_upgrade_template = authorized_upgrade or backend_cgroup
+    # The ordinary-user cgroup test uses the same base packages as a package
+    # boot. Only the separate synthetic upgrade needs sudo in the guest.
+    use_upgrade_template = authorized_upgrade
     checkpoint = ROOT / ".local" / (
         "prepared-flatpak-vm-root.json" if flatpak_transactions
         else "prepared-upgrade-vm-root.json" if use_upgrade_template else "prepared-vm-root.json"

@@ -27,6 +27,14 @@ waffle-client upgrade-preview
 waffle-client installed flatpak
 ```
 
+The user service requires cgroup v2 and systemd delegation for native reads.
+If health works but a backend is unavailable, check
+`systemctl --user show waffled.service -p Delegate -p ControlGroup`.
+The unit should report `Delegate=yes` and run under your user manager.
+Reload the user manager and restart the service after replacing package
+files. Avoid running the daemon as root. Each backend read gets a temporary
+child cgroup. The service cleans it up when that read finishes or is cancelled.
+
 By default, `installed` queries both providers and reports any individual failures.
 For the next page, use the same provider and the returned `next_offset`. For
 example, `waffle-client installed all 100` starts at the 101st combined item.

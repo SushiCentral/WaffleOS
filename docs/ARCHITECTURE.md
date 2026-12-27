@@ -45,7 +45,9 @@ accepts only its owner UID. No TCP or Windows fallback is provided.
 
 SIGINT/SIGTERM stop acceptance and cancel/drain connection tasks. A cancelled backend
 request kills its process group while the supervisor owns the leader. Tokio also
-kills the direct child on drop. Normal exit removes only the same socket
+kills the direct child on drop. The packaged service also owns one delegated
+cgroup per read, so a detached descendant cannot retain the command's
+resources just by creating a new session. Normal exit removes only the same socket
 inode/device that the service created. A crash can leave a stale socket; cleanup
 is deliberately manual after verifying the process has stopped. The private
 directory remains. See DEVELOPMENT for recovery instructions.
@@ -225,7 +227,22 @@ It is independent of daemon API 2. The helper and `wafflectl` do not ship
 in the development package. They also operate independently of the
 `waffle-transactions` library.
 
-## Backend cgroup prototype
+## Read-only backend supervision
+
+The packaged systemd user unit requests cgroup v2 delegation. Each command gets
+a new direct child of the daemon's own service cgroup. The daemon opens the
+child's kill interface before spawning, passes a bounded typed request to its
+own executable and retains ownership of cleanup. The single-threaded launcher
+checks the caller's unit, the child name and inode, validates the command again,
+moves itself and verifies membership before executing the fixed backend.
+No shell interprets the request. Preview uses the packaged helper path.
+
+On success, timeout, output failure or cancellation the supervisor stops the
+owned subtree and removes the empty child. A failed placement prevents reads
+when delegation is required. Direct development runs continue to use Unix
+process groups. See [ADR 0009](decisions/ADR-0009-delegated-reads.md).
+
+## Backend cgroup fixture
 
 The optional [backend cgroup fixture](../validation/arch/README.md#backend-cgroup-guest)
 runs the Rust supervisor as an ordinary user in a delegated systemd unit. Each

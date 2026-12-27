@@ -7,12 +7,17 @@ use waffle_config::valid_remote;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{InstallationScope, PackageQuery, PackageSource, validate_id};
 
-#[cfg(all(test, target_os = "linux"))]
-#[path = "process/cgroup.rs"]
+#[cfg(target_os = "linux")]
 mod cgroup;
+#[cfg(target_os = "linux")]
+mod launcher;
+#[cfg(target_os = "linux")]
+pub use launcher::run_delegated_read;
 
 /// Narrow backend command set; no executable or arbitrary option can arrive over IPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(target_os = "linux", serde(deny_unknown_fields))]
 pub enum ReadCommand {
     /// List installed packages from pacman's local database.
     PacmanInstalled,
@@ -532,7 +537,7 @@ esac
             Path::new("/bin/sh"),
             &fixture_args(mode, record),
             timeout,
-            BackendEnvironment::PackageTools,
+            BackendEnvironment::Fixture,
             parent,
         )
         .await
@@ -632,7 +637,6 @@ pub struct NativeRunner {
 #[cfg(target_os = "linux")]
 struct BackendProcess {
     child: tokio::process::Child,
-    #[cfg(test)]
     cgroup: Option<cgroup::CgroupScope>,
 }
 
@@ -649,7 +653,6 @@ impl BackendProcess {
         }
     }
 
-    #[cfg(test)]
     fn cleanup_cgroup(&mut self) -> std::io::Result<()> {
         if let Some(cgroup) = self.cgroup.take() {
             let mut cgroup = cgroup;
@@ -664,7 +667,6 @@ impl BackendProcess {
 impl Drop for BackendProcess {
     fn drop(&mut self) {
         self.kill_group();
-        #[cfg(test)]
         let _ = self.cleanup_cgroup();
     }
 }
@@ -760,40 +762,54 @@ fn preview_helper_unavailable() -> WaffleError {
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
-enum BackendEnvironment {
-    PackageTools,
+enum BackendEnvironment<'a> {
+    PackageTools(&'a ReadCommand),
     UpgradePreview,
+    #[cfg(test)]
+    Fixture,
 }
 
 #[cfg(all(test, target_os = "linux"))]
-#[derive(Clone, Copy)]
-enum ProcessPlacement<'a> {
-    Native,
-    DelegatedCgroup(&'a Path),
+fn fixture_command(
+    scope: &cgroup::CgroupScope,
+    program: &Path,
+    args: &[String],
+) -> tokio::process::Command {
+    use std::ffi::OsString;
+
+    let mut launcher_args = vec![
+        OsString::from("-c"),
+        OsString::from(
+            "printf '%s\\n' \"$$\" > \"$1/cgroup.procs\" || exit 125; shift; exec \"$@\"",
+        ),
+        OsString::from("waffle-cgroup-launcher"),
+        scope.directory().as_os_str().to_os_string(),
+        program.as_os_str().to_os_string(),
+    ];
+    launcher_args.extend(args.iter().map(|arg| OsString::from(arg.as_str())));
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command.args(launcher_args);
+    command
 }
+
+#[cfg(target_os = "linux")]
+const PACKAGE_ENV: [&str; 5] = [
+    "HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+];
 
 #[cfg(target_os = "linux")]
 async fn supervise_process(
     program: &Path,
     args: &[String],
     timeout: std::time::Duration,
-    environment: BackendEnvironment,
+    environment: BackendEnvironment<'_>,
 ) -> Result<std::process::Output> {
-    #[cfg(test)]
-    {
-        supervise_process_with_placement(
-            program,
-            args,
-            timeout,
-            environment,
-            ProcessPlacement::Native,
-        )
-        .await
-    }
-    #[cfg(not(test))]
-    {
-        supervise_process_with_placement(program, args, timeout, environment).await
-    }
+    let parent = launcher::placement()?;
+    supervise_process_with_placement(program, args, timeout, environment, parent.as_deref()).await
 }
 
 #[cfg(target_os = "linux")]
@@ -801,13 +817,17 @@ async fn supervise_process_with_placement(
     program: &Path,
     args: &[String],
     timeout: std::time::Duration,
-    environment: BackendEnvironment,
-    #[cfg(test)] placement: ProcessPlacement<'_>,
+    environment: BackendEnvironment<'_>,
+    parent: Option<&Path>,
 ) -> Result<std::process::Output> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
     let (stdout_limit, spawn_message, timeout_message) = match environment {
-        BackendEnvironment::PackageTools => (
+        #[cfg(test)]
+        BackendEnvironment::Fixture => {
+            (4 * 1024 * 1024, "Cannot start fixture.", "Fixture timeout.")
+        }
+        BackendEnvironment::PackageTools(_) => (
             4 * 1024 * 1024,
             "Cannot start the package source tool.",
             "The package source took too long to respond.",
@@ -818,44 +838,20 @@ async fn supervise_process_with_placement(
             "The package resolver took too long to respond.",
         ),
     };
-    #[cfg(test)]
-    let cgroup = match placement {
-        ProcessPlacement::Native => None,
-        ProcessPlacement::DelegatedCgroup(parent) => {
-            Some(cgroup::CgroupScope::create(parent).map_err(|_| {
-                WaffleError::new(
-                    ErrorCode::BackendUnavailable,
-                    "The delegated backend cgroup could not be created.",
-                )
-            })?)
-        }
-    };
-
-    #[cfg(test)]
+    let cgroup = parent
+        .map(cgroup::CgroupScope::create)
+        .transpose()
+        .map_err(|_| launcher::unavailable())?;
     let mut command = if let Some(scope) = cgroup.as_ref() {
-        use std::ffi::OsString;
-
-        let mut launcher_args = vec![
-            OsString::from("-c"),
-            OsString::from(
-                "printf '%s\\n' \"$$\" > \"$1/cgroup.procs\" || exit 125; shift; exec \"$@\"",
-            ),
-            OsString::from("waffle-cgroup-launcher"),
-            scope.directory().as_os_str().to_os_string(),
-            program.as_os_str().to_os_string(),
-        ];
-        launcher_args.extend(args.iter().map(|arg| OsString::from(arg.as_str())));
-        let mut command = tokio::process::Command::new("/bin/sh");
-        command.args(launcher_args);
-        command
+        #[cfg(test)]
+        if matches!(environment, BackendEnvironment::Fixture) {
+            fixture_command(scope, program, args)
+        } else {
+            launcher::command(scope, environment)?
+        }
+        #[cfg(not(test))]
+        launcher::command(scope, environment)?
     } else {
-        let mut command = tokio::process::Command::new(program);
-        command.args(args);
-        command
-    };
-
-    #[cfg(not(test))]
-    let mut command = {
         let mut command = tokio::process::Command::new(program);
         command.args(args);
         command
@@ -868,15 +864,9 @@ async fn supervise_process_with_placement(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    if matches!(environment, BackendEnvironment::PackageTools) {
+    if matches!(environment, BackendEnvironment::PackageTools(_)) {
         command.env("PATH", "/usr/bin:/bin");
-        for name in [
-            "HOME",
-            "XDG_RUNTIME_DIR",
-            "XDG_DATA_HOME",
-            "XDG_CONFIG_HOME",
-            "XDG_CACHE_HOME",
-        ] {
+        for name in PACKAGE_ENV {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }
@@ -890,11 +880,7 @@ async fn supervise_process_with_placement(
         };
         WaffleError::new(code, spawn_message)
     })?;
-    let mut process = BackendProcess {
-        child,
-        #[cfg(test)]
-        cgroup,
-    };
+    let mut process = BackendProcess { child, cgroup };
     let stdout = process
         .child
         .stdout
@@ -934,7 +920,6 @@ async fn supervise_process_with_placement(
     .await;
     match result {
         Ok(Ok(output)) => {
-            #[cfg(test)]
             if process.cleanup_cgroup().is_err() {
                 return Err(WaffleError::new(
                     ErrorCode::BackendFailure,
@@ -945,11 +930,9 @@ async fn supervise_process_with_placement(
         }
         outcome => {
             process.kill_group();
-            #[cfg(test)]
             let cleanup_error = process.cleanup_cgroup().err();
             let _ = process.child.kill().await;
             let _ = process.child.wait().await;
-            #[cfg(test)]
             if cleanup_error.is_some() {
                 return Err(WaffleError::new(
                     ErrorCode::BackendFailure,
@@ -970,17 +953,11 @@ async fn supervise_process_in_cgroup(
     program: &Path,
     args: &[String],
     timeout: std::time::Duration,
-    environment: BackendEnvironment,
+    environment: BackendEnvironment<'_>,
     delegated_parent: &Path,
 ) -> Result<std::process::Output> {
-    supervise_process_with_placement(
-        program,
-        args,
-        timeout,
-        environment,
-        ProcessPlacement::DelegatedCgroup(delegated_parent),
-    )
-    .await
+    supervise_process_with_placement(program, args, timeout, environment, Some(delegated_parent))
+        .await
 }
 
 #[cfg(target_os = "linux")]
@@ -1023,7 +1000,7 @@ async fn run_process(
         Path::new(program),
         args,
         timeout,
-        BackendEnvironment::PackageTools,
+        BackendEnvironment::PackageTools(operation),
     )
     .await?;
     let std::process::Output {

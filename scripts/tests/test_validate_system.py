@@ -15,6 +15,17 @@ spec.loader.exec_module(validation)
 
 
 class SystemRunnerSafetyTests(unittest.TestCase):
+    def test_delegation_accepts_only_the_exact_packaged_user_unit(self):
+        group = "0::/user.slice/user-10001.slice/user@10001.service/app.slice/waffled.service\n"
+        expected = Path("/sys/fs/cgroup/user.slice/user-10001.slice/user@10001.service/app.slice/waffled.service")
+        self.assertEqual(validation.delegated_unit(group), expected)
+        for wrong in ("0::/", group + group, group.replace("10001", "10002"),
+                      group.replace("app.slice/", "../"), group.replace("app.slice/", "other.service/"),
+                      group.replace("waffled.service", "waffled.service/child"),
+                      group.replace("waffled.service", "other.service")):
+            with self.assertRaises(validation.native.ValidationError):
+                validation.delegated_unit(wrong)
+
     @staticmethod
     def health(api, version):
         return SimpleNamespace(returncode=0, stdout=json.dumps({
