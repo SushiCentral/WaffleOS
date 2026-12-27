@@ -9,6 +9,23 @@ test counts describe those revisions. For the combined workspace, run the
 The installed package upgrade, synthetic full-system upgrade, delegated
 cgroup and signed user Flatpak tests each run in separate guests.
 
+## Recovery and packaged reads — 27 December 2026
+
+The [Arch container](validation/flatpak-repair-container-2026-12-27.json)
+and [systemd guest](validation/flatpak-repair-2026-12-27.json) each ran the
+signed user Flatpak lifecycle through an interrupted installation. After a
+restart, the test required new consent, downloaded just the missing app,
+verified the existing runtime and reconciled the original operation. This
+used a synthetic repository and a test-only socket.
+
+The [fresh package](validation/system-vm-delegated-2026-12-27.json) and
+[0.1.1 to 0.2.0 upgrade](validation/system-vm-upgrade-2026-12-27.json)
+boots both observed a pacman read in a delegated child cgroup. The child
+had no new privileges and its group disappeared while the daemon stayed
+alive. The upgrade refused incompatible clients, waited for an explicit
+restart and paged through 144 installed packages. Both tests used local
+development archives on an ext4 QEMU disk. Neither tested a release image.
+
 ## Signed user Flatpak guest — 26 December 2026
 
 The [guest report](validation/flatpak-transactions-http-2026-12-26.json)

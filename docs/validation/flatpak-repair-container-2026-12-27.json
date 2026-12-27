@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "phases": [
+      "client-reconnected",
+      "signed-install",
+      "permission-override-refused",
+      "failed-download",
+      "reapproved-update",
+      "verified-removal",
+      "reconciled-journal",
+      "external-runtime-change",
+      "partial-inventory-verified",
+      "partial-install-quarantined",
+      "remote-change-refused",
+      "repair-requires-consent",
+      "missing-app-repaired",
+      "original-install-reconciled"
+    ],
+    "live_progress": [
+      {
+        "transfer": "install",
+        "event": 5,
+        "operation": 2,
+        "bytes": 396771
+      },
+      {
+        "transfer": "failed_update",
+        "event": 2,
+        "operation": 1,
+        "bytes": 1757
+      },
+      {
+        "transfer": "updated",
+        "event": 3,
+        "operation": 1,
+        "bytes": 394036
+      },
+      {
+        "transfer": "partial_install",
+        "event": 4,
+        "operation": 2,
+        "bytes": 1574
+      },
+      {
+        "transfer": "repair",
+        "event": 3,
+        "operation": 1,
+        "bytes": 394035
+      }
+    ],
+    "scope": "user",
+    "signature_verification": "enabled",
+    "operation_counts": [
+      2,
+      1,
+      1,
+      1
+    ],
+    "reported_transferred_bytes": [
+      396771,
+      394036,
+      0,
+      394035
+    ],
+    "served_payload_bytes": [
+      393748,
+      393439,
+      0,
+      393438
+    ],
+    "refused_payloads": 2,
+    "partial_install": {
+      "runtime_present": true,
+      "app_present": false,
+      "blocked_after_restart": true,
+      "inspection_after_restart": "matched"
+    },
+    "repair": {
+      "consent_after_restart": "required",
+      "applied": [
+        "app"
+      ],
+      "runtime": "unchanged",
+      "original_after_restart": "reconciled_applied"
+    }
+  },
+  "flatpak": "Flatpak 1.18.4",
+  "cargo": "cargo 1.99.1 (5f94df478 2026-08-27) (Arch Linux rust 1:1.99.1-1)",
+  "limitations": [
+    "Disposable container only. Real cross-user probes require the QEMU guest."
+  ],
+  "source_note": "Arch container test of the repair implementation recorded in 637abf2."
+}
