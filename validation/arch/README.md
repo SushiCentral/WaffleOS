@@ -12,9 +12,13 @@ See [Testing](../../docs/TESTING.md) for dated results, including the
 For the QEMU jobs, `WAFFLE_TEST_VM_MEMORY_MIB` accepts `512`, `640`, `768`, `896`
 or the default `1024`. Pass this variable to the test container before
 starting the runner. This limit controls guest RAM. QEMU runs at reduced
-scheduling priority with a 64 MiB translation cache. QEMU, image preparation
+scheduling priority with a 128 MiB translation cache. QEMU, image preparation
 and the compiler also use memory outside the guest. Run one job at a time
 on a laptop and check available RAM before booting another guest.
+The 20-phase Flatpak guest allows 25 minutes for its lifecycle service.
+Prefer 640 MiB or more for this guest when memory permits. The second
+account probe drops to UID and GID 10002 with no supplementary groups
+and never starts a separate desktop or login session.
 
 The portable checks need no Docker images. For local Arch checks, reuse image
 tags when rebuilding and run one suite at a time. The Flatpak image contains
@@ -284,15 +288,20 @@ the historical fixture only.
 Add `--flatpak-reads` to the preceding `--package` command, with or without
 `--upgrade`. It uses the guest with Flatpak, Python GObject and GnuPG. After
 the fresh installation or explicit upgrade restart, the independent Flatpak
-CLI seeds a signed app and runtime and prepares a pending update in a private
-user installation. The guest has only loopback networking.
+CLI seeds a signed app and runtime and publishes an update for each
+in a private user installation. The guest has only loopback networking.
 
 The fixture first selects the system scope, where that remote does not
 exist. The packaged service must return an empty inventory and an explicit
-error for the remote. In the user scope, the same package must report the
-installed app and the pending update with both commit prefixes matching
-separate native queries. The runner observes the Flatpak child in the
-service's delegated cgroup and checks its removal and unchanged commits.
+error for the remote. The independent CLI then seeds a second signed
+repository and system installation inside the guest. Both installations
+use the same remote name, app ref and runtime ref, with separate keys,
+URLs and eight different commits. After the loopback servers stop, the packaged service
+must match the native inventory, update prefixes and full commit identities
+for the selected installation. An app lookup using the runtime ID and a
+runtime lookup using the app ID must both fail. The runner observes a
+Flatpak child in the service's delegated cgroup for each installation and
+checks cleanup and unchanged commits.
 The local setup command runs only with the extra packaged-read kernel marker.
 This check uses a separate repository and guest from the transaction test.
 
@@ -316,13 +325,15 @@ as the ordinary `waffle` account in separate systemd units. The test owns
 a private home, XDG directories, installation, repository and transaction
 journal. It never starts a production daemon or launches the test app.
 
-A successful report contains the ordered phases from `client-reconnected`
+A successful report contains the ordered phases from `full-review-required`
 through `original-install-reconciled`, credential checks for a second user
-and root, and live samples for five transfers. A real permission override and
-a change to the remote title both prevent verification. The two deliberate HTTP
-refusals have different outcomes. The unchanged update can be reconciled
-after verification. A partial installation keeps new work blocked even
-after restart. After restoring its own remote settings, the test requires
+and root, and live samples for seven operations. A real permission override
+and a change to the remote title both prevent verification. Separate HTTP
+refusals interrupt an update and a first install. Both require independent
+verification of unchanged deployments before another review. A separate
+test interrupts the worker after it deploys the runtime from the local cache.
+The partial installation keeps new work blocked even after restart.
+After restoring its own remote settings, the test requires
 a new review for the missing app. It verifies the app and unchanged runtime,
 reconciles the original install and checks both records after a restart.
 No recovery action runs on the host.
@@ -361,12 +372,16 @@ isolated QEMU boot. Never install these test policies on another machine.
 docker run --init --pids-limit=620 --name waffle-arch-polkit --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=2g --cpus=1 waffle-arch-system:local python scripts/validate_system.py --polkit-upgrade
 ```
 
-The fixture expects four decisions in order. Another user is denied. A
+The fixture expects five decisions in order. Another user is denied. A
 pre-cancelled authorization check returns cancellation. A process-scoped
 test agent dismisses an active challenge from the polkit authority and
-unregisters. The test account then reviews and applies one signed synthetic
-upgrade under a noninteractive fixture rule. A second connection
-from the same account cannot redeem or cancel its review. Changed approvals,
+unregisters. The fourth decision grants permission. Before the service
+rechecks the plan, the controller changes the signed database. The service
+must reject that plan as stale and reject replay. The controller restores
+the repository, then two independent connections review the same upgrade.
+The fifth decision allows the first connection to commit. The second
+review must be stale before any further policy call. A separate connection
+from the same account cannot redeem or cancel a review it did not create. Changed approvals,
 lost callers, a changed signed repository and malformed calls must leave
 the installation and journal intact. The test reports its observations in
 the printed VM evidence directory. It never asks for a real password.
@@ -397,6 +412,14 @@ installed payload and runs `pacman -Dk` against the private database.
 It also tests a second approved request while the original helper is
 paused at the start of a package operation. The competing request must
 preserve the original lock, journal and owner.
+
+The [failure runner](../../scripts/validate_upgrade_failures.py) uses
+private mount namespaces and scratch copies inside this guest. It fills a
+small tmpfs mounted over the synthetic package root to test refusal before
+progress. A different copy contains an unmanaged file at the new runtime's
+path. This commit must record failure, preserve the database and file and
+refuse a retry. Neither failure case removes an existing lock or edits the
+original guest journal.
 
 Use the [shared guest image](#shared-guest-image) for this test.
 

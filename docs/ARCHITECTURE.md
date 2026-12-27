@@ -191,12 +191,68 @@ The response carries the installation scope, remote, sorted package list
 and truncation flag. Each item includes ID/architecture/branch and separate
 `installed_commit_prefix` and `available_commit_prefix` values. Prefixes
 identify display candidates only. A later deployment needs its own resolution
-and full commit verification. Results cover at most 750 apps and exclude
-runtimes. The [Flatpak command reference](https://docs.flatpak.org/en/latest/flatpak-command-reference.html)
+and full commit verification. Each list covers at most 750 refs. The [Flatpak command reference](https://docs.flatpak.org/en/latest/flatpak-command-reference.html)
 describes cached mode. It can return stale results and does not guarantee
 offline operation with a missing cache.
 
-This operation adds a distinct request and response to API 2. Existing
+The companion command `update-info flatpak ID` compares the full identities
+for one app, even if its commits match. For example, a client can send
+
+```json
+{"version":2,"id":47,"operation":{"type":"flatpak_update_info","id":"org.example.App/x86_64/stable"}}
+```
+
+The only argument is the exact application, architecture and branch. The
+daemon first reads the deployed ref, origin and commit with `flatpak info`.
+It verifies the returned app ref and the configured remote before running
+`remote-info --cached` for that same ref and installation. The
+`flatpak_update_info` payload contains `info` with `id`, `scope`, `remote`,
+`installed_commit` and `available_commit`. Both commits must have 64
+lowercase hexadecimal digits. The two reads share one gate. Missing refs,
+unexpected rows and warnings fail the comparison. Equal commits mean the
+observations match. Different commits alone establish neither upgrade
+ordering nor consent to install anything. A caller should recheck the list
+if the observed values disagree with its prefixes.
+
+### Flatpak runtime updates
+
+`updates flatpak runtime` selects the runtime list. Use
+`update-info flatpak runtime ID` to inspect an exact runtime, including
+one for which the current and cached commits match.
+
+```json
+{"version":2,"id":48,"operation":{"type":"flatpak_runtime_updates"}}
+```
+
+```json
+{"version":2,"id":49,"operation":{"type":"flatpak_runtime_update_info","id":"org.example.Platform/x86_64/1"}}
+```
+
+The daemon maps each operation to a fixed ref kind. The launcher selects
+`--runtime` for both native lists and builds a full `runtime/` ref for
+each exact lookup. Application operations keep `--app` and `app/`.
+The runtime response tags match the two request tags, with the same
+`results` and `info` fields as the application reads. The client rejects
+a reply for a different kind even if the names and commits match.
+Runtime update lists can include extensions. The dedicated local query
+`runtime-apps flatpak ID` instead checks direct runtime declarations in
+apps installed in the selected scope.
+
+```json
+{"version":2,"id":50,"operation":{"type":"flatpak_runtime_apps","id":"org.example.Platform/x86_64/1"}}
+```
+
+The adapter runs one `flatpak list --app --all` with fixed scope and
+`ref:full,runtime:full` columns. The requested ID stays in the engine.
+No remote is needed. The result contains `id`, `scope`, a sorted `apps` list
+of up to 750 unique refs, and `truncated`. The engine checks every row for
+duplicates and malformed values before filtering by exact runtime name,
+architecture and branch. It cannot establish which installation supplies
+that runtime, whether extensions are still in use or what another user's
+apps require. Never infer that a runtime is removable from this query.
+Search, metadata and installed Flatpak inventory still cover apps only.
+
+These reads add distinct requests and responses to API 2. Existing
 request and response shapes are unchanged. Older API 2 daemons can return
 `unsupported_operation` for the new read. New requests also reject
 duplicate operation or query fields before dispatch.

@@ -95,8 +95,12 @@ are still mandatory for external tools, other users and other daemon processes.
 The worker resolves the whole plan again before execution. Any difference,
 including dependencies, origin, state token, commits, sizes or permissions,
 requires another review revision. Invalid replacement plans are refused.
-Read-only preparation/revalidation has a 30-second deadline. Mutating execution
-is never automatically killed by that timer or treated as recovered.
+Each read-only preparation or validation step has a 30-second deadline.
+Repair first inspects the incomplete parent, then resolves a new plan.
+Each read gets its own deadline, so a slow inventory check cannot exhaust
+the resolver's budget. If either check times out, no deployment begins
+and the original stays blocked. These deadlines never kill a mutation or
+imply that a previous transaction recovered.
 
 At the actual commit boundary the adapter must independently validate the
 request, acquire backend coordination, resolve and compare the complete approved
@@ -131,7 +135,7 @@ connection. The private version 2 request limit is 66 KiB, including room for
 a full 64 KiB plan. Replies are limited to 128 KiB. The public daemon keeps
 its original 16 KiB request limit. Both
 peers check kernel credentials. A 0700 directory contains the 0600 socket.
-The server limits active connections to four and applies a 40-second exchange
+The server limits active connections to four and applies a 70-second exchange
 deadline. Closing the connection leaves the coordinator-owned worker running.
 A reconnect uses a new request sequence and the original transaction ID.
 The [test protocol](../crates/waffle-transactions/tests/flatpak_vm/protocol.rs)
@@ -242,15 +246,16 @@ racing the final check and deployment could still interfere. Resolution may
 populate internal Flatpak caches. The test checks deployed refs and trust
 configuration. Cache contents can differ between reads.
 
-For a single-app update the adapter uses libflatpak's
+For app installs, repairs and single-app updates the adapter uses libflatpak's
 [download-only and local-only options](https://api.pygobject.gnome.org/Flatpak-1.0/class-Transaction.html).
 It first downloads without deploying. It then opens a fresh installation,
 rechecks trust, overrides and installed refs and resolves the exact approved
-commit from the cache with further pulls disabled. The operation, previous
-commit, origin and permissions must still match. Only a cached size falling
-to zero is allowed to differ. A second check runs at the final ready signal.
-A late external edit can still race the last check. Installs and removals
-use their existing single transaction and verification paths.
+commits from the cache with further pulls disabled. For each approved ref,
+the operation, prior commit, origin and permissions must still match.
+The only accepted difference is a download size falling to zero after
+caching. A second check runs at the final ready signal. A late external
+edit can still race that check. The reader reports transfer counters once
+per ref across both phases. Removal requires no download.
 
 The test changes the app's Wayland override via an independent Flatpak CLI
 halfway through serving an update object. The worker must stop before
@@ -273,12 +278,16 @@ runtime and trust settings are unchanged. Neither case retries automatically.
 
 The last scenario starts with the retained runtime. A separate Flatpak CLI
 removes it after approval. The replacement plan adds the dependency and the
-client must approve again. The repository then serves the runtime and withholds
-the application's large object. The test independently reads the installation
-and verifies that only the runtime is present. That matches neither the empty
-initial state nor the approved two-ref result. Reconciliation refuses to clear
-the block, including after restarting the service and after restoring downloads.
-A retry with the original key returns the uncertain record. A new ordinary request fails.
+client must approve again. The repository serves the runtime and withholds
+the app's large object. Independent inspection must show that neither ref
+was deployed. The coordinator requires explicit reconciliation and a new
+approval before another attempt.
+
+A separate fault interrupts the test worker after libflatpak reports a
+completed runtime operation during cache-only deployment. The parent
+gets no final receipt. Independent inspection must find exactly the
+runtime, leaving the original transaction blocked through restart. The
+same request key returns the uncertain record. A new ordinary request fails.
 
 The client can inspect this blocked record before and after restart. An
 observation names one approved ref and marks it `applied` if the installed
@@ -303,8 +312,8 @@ checks that it is no longer active and verifies the old inventory. Changing
 the configured remote title blocks inspection, reconciliation and repair even
 with signatures still enabled. The fixture checks the configuration and keyring
 before restoring its original title settings. Only the disposable test performs
-that restoration. It then verifies fresh consent after restart, transfers the
-app, checks the runtime stayed unchanged and reconciles the original install.
+that restoration. It then verifies fresh consent after restart, deploys the
+cached app, checks the runtime stayed unchanged and reconciles the original install.
 A further restart must preserve both decisions and allow a new review.
 
 ## Validation and next gate

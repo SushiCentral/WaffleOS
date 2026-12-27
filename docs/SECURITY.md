@@ -88,6 +88,13 @@ signature bypass, install flags, silent elevation, or arbitrary writes exist.
   backend errors. The daemon never adds or refreshes remotes.
   `flatpak list --app` inventories the selected local scope without a remote.
   Catalog search remains disabled until an existing remote is selected.
+  Update reads keep app and runtime refs separate. Each fixed command
+  checks the selected scope and uses the configured remote. Exact reads
+  check the local ref and origin first. Even a complete pair of commits
+  conveys no authorization and provides no atomicity across reads.
+  The runtime declaration query sends no requested ID to the executable.
+  An empty result is limited to that installation's direct declarations
+  and cannot authorize removal or indicate system-wide disuse.
 - CLI table parsers need recorded live fixtures across supported backend versions.
   Strict rejection may turn unfamiliar valid output into a safe failure.
 - The package exposes no polkit policy, privileged helper, cross-user API,
@@ -117,9 +124,13 @@ fixture uses one detached signature per file, a 16 KiB signature limit,
 nonempty payloads and no package downloads. Signature checks establish
 fixture content integrity. User authorization is a separate step.
 
-The VM helper enables libalpm's disk-space checks. A passing upgrade does
-not demonstrate low-space recovery. No packaged code can select these
-test paths or enable the writable helper.
+The VM helper retains libalpm's disk-space checks and checks the free
+blocks on the single fixture root before starting a journal. It rounds
+each signed installed size up to allocation units and takes no credit
+for pending removals. This can overestimate space. It cannot reserve
+blocks, model multiple mounts, or guarantee space for metadata and hooks.
+A commit-time error leaves recovery required. No packaged code can select
+these test paths or enable the writable helper.
 
 ## Polkit fixture
 
@@ -131,6 +142,14 @@ the bus and uses the unique sending connection as the
 [polkit subject](https://polkit.pages.freedesktop.org/polkit/PolkitSystemBusName.html).
 It rechecks the owner and the plan before and after authorization. The signed
 helper validates the plan again under the package lock.
+
+The guest controller can change both signed database copies after a
+genuine positive policy decision. This hook is internal to the fixture.
+The caller cannot set it, alter the authorization result or choose a
+repository. The service checks the pending review again before invoking
+the helper. Two connections can hold reviews for the same plan. Once one
+commits, the other must resolve again and reject its stale plan before
+requesting another decision.
 
 The disposable rule grants a fixed synthetic upgrade to one guest identity.
 The fixture checks both early GLib cancellation and dismissal after polkit
@@ -194,11 +213,13 @@ unrecognized permissions and compares every resolved operation before continuing
 The setup step alone creates the remote. A fixture marker is an accident guard,
 not a security boundary against the same user. Other package managers can
 ignore the test lock. Revalidation detects an external removal before
-execution. The test cannot exclude changes after that last check. An app
-download can fail after runtime deployment. In this case the coordinator
-preserves the journal and blocks ordinary work even after restart. The only
-repair path requires fresh consent to the identical missing app, a verified
-runtime, unchanged trust and separate reconciliation of the original install.
+execution. The test cannot exclude changes after that last check. The worker
+downloads all required objects and checks them against the reviewed plan
+before deploying. A worker can still exit after deploying one dependency.
+The coordinator then preserves the journal and blocks ordinary work even
+after restart. Repair requires fresh consent to the identical missing app,
+a verified runtime, unchanged trust and separate reconciliation of the
+original install.
 A client cannot submit a repair plan or a verification result. The package
 omits the test worker, signing key and writable endpoint.
 

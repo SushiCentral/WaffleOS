@@ -98,8 +98,13 @@ cargo run -p waffle-client -- installed system 100
 cargo run -p waffle-client -- installed all
 # Requires the Flatpak tool
 cargo run -p waffle-client -- installed flatpak
-cargo run -p waffle-client -- updates flatpak
 # Requires a configured remote and matching catalog data
+cargo run -p waffle-client -- updates flatpak
+# Substitute an installed ID from the configured remote
+cargo run -p waffle-client -- update-info flatpak org.gnome.Calculator/x86_64/stable
+cargo run -p waffle-client -- updates flatpak runtime
+cargo run -p waffle-client -- update-info flatpak runtime org.gnome.Platform/x86_64/48
+cargo run -p waffle-client -- runtime-apps flatpak org.gnome.Platform/x86_64/48
 cargo run -p waffle-client -- search flatpak calculator
 cargo run -p waffle-client -- metadata flatpak org.gnome.Calculator/x86_64/stable
 ```
@@ -110,7 +115,13 @@ JSON, exits nonzero for transport or top-level API failure, and leaves mixed-sou
 partial failures in the result. `--version` works without starting the service.
 
 `updates flatpak` lists application updates for one configured remote and
-installation. See [scope and commit prefixes](ARCHITECTURE.md#flatpak-application-updates).
+installation. `update-info flatpak ID` reads the full installed and catalog
+commits of an exact deployed application. To inspect dependencies, run
+`updates flatpak runtime` and then `update-info flatpak runtime ID` using a
+runtime ID from the list. Omit the `runtime/` prefix. To list installed apps
+that declare the exact runtime, use `runtime-apps flatpak ID`. This last
+query also works without a configured remote. Each list has its own
+750-entry cap. See [scope and commit prefixes](ARCHITECTURE.md#flatpak-application-updates).
 
 `updates` lists up to 750 Arch update candidates using current cached data.
 Check `outcome.data.results.truncated` for omitted candidates. `upgrade-preview`

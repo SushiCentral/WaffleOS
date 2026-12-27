@@ -15,8 +15,11 @@ The detailed sequence, rationale and completion gates are in
   data. The preview reports upgrades, dependency additions, removals and
   replacements without applying the plan.
 - `waffle-client updates flatpak` checks application updates for the configured
-  remote and installation. It displays commit prefixes and leaves the choice
-  to install or update outside the public service.
+  remote and installation. `waffle-client update-info flatpak ID` compares
+  the full deployed and cached commits for one exact app. The `runtime`
+  argument on both commands selects runtime refs separately.
+  `runtime-apps flatpak ID` lists local apps declaring a runtime. The client also
+  validates reply identities, provider selection and pagination.
 - Protocol 2 rejects protocol 1. Update the client and daemon together, then
   explicitly restart the daemon. All daemon operations remain read-only.
 - The [GitHub workflow](https://github.com/SushiCentral/WaffleOS/actions/runs/52004159957)
@@ -114,8 +117,9 @@ test binaries. The normal Arch package runs the read-only daemon.
 1. Repeat the installed package lifecycle and API transition tests before releases.
    The [27 October attempt](SESSION_REPORT-2026-10-27-transactions.md) stopped
    before boot. The [December rerun](TESTING.md) completed the transition.
-2. Extend catalog checks across user and system installations, with explicit
-   remote selection and no silent changes to remote configuration.
+2. Keep [same-name installation checks](validation/system-vm-scope-upgrade-2026-12-27.json)
+   in package validation. Exercise cases where a user app relies on a
+   system-provided runtime, stale catalogs and disappearing remotes.
 3. Exercise the packaged reader's per-command control groups across more user
    sessions. Define independent transaction ownership, interruption handling
    and recovery before enabling production mutations.
@@ -128,8 +132,8 @@ test binaries. The normal Arch package runs the read-only daemon.
 
 ## Planned / deferred
 
-Production progress events, richer application metadata, support for Flatpak
-runtime updates, Store/Hub/Settings Qt clients, design tokens, local AI, tested
+Production progress events, richer application metadata, Flatpak
+runtime deployment, Store/Hub/Settings Qt clients, design tokens, local AI, tested
 release channels, Calamares branding, KDE/Wayland image,
 GRUB boot, tested Btrfs recovery, reproducible images, ARM64 evaluation, optional
 advanced AUR handling and Snap evaluation. No production ISO precedes meaningful

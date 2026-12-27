@@ -101,7 +101,9 @@ The [offline authorization test](validation/polkit-dismiss-2026-12-27.json)
 now covers caller identity, denied requests, early cancellation, dismissal
 of an active challenge, stale reviews and one signed fixture commit. The
 agent only dismisses prompts. A production rule, a real desktop agent,
-concurrent service behavior and recovery remain separate work.
+parallel service dispatch and recovery remain separate work. The guest
+also tests a signed repository change after a positive decision and two
+overlapping reviews in the serialized dispatcher.
 
 ## 6. Pacman transactions
 
@@ -121,8 +123,11 @@ through API 2. The VM-only helper tests approval binding, status, progress
 and interruption handling. The [dependency and replacement guest](validation/signed-dependency-upgrade-2026-12-27.json)
 verified two exact plans, package payloads, database integrity and exclusion
 of a second approved request during a live commit. It exercises only the
-fixed guest root. Direct package selection, real low-space failures, system-wide
-coordination and recovery integrated with a packaged service remain open.
+fixed guest root. The [failure tests](validation/signed-upgrade-failures-2026-12-27.json)
+also cover an exhausted filesystem before commit and a real unmanaged
+file conflict during commit. Direct package selection, space exhaustion
+during a write, system-wide coordination and recovery integrated with a
+packaged service remain open.
 
 ## 7. Waffle Store
 
@@ -216,6 +221,11 @@ gaining more authority than the user-facing applications.
       and [public Flathub check](validation/flathub-catalog-2026-11-30.json)
       record separate November runs.
 - [x] Add Arch update listing and full-upgrade preview through API 2.
+- [x] Compare Flatpak commit IDs and verify scope isolation with the same
+      app and remote name present in [both installations](validation/system-vm-scope-upgrade-2026-12-27.json).
+- [x] Add separate runtime update reads and a local list of apps that
+      declare an exact runtime. Keep deployment and removal separate.
+- [x] Check typed replies against the original operation, source, ID and page.
 - [x] Keep the guest upgrade helper and delegated cgroup fixture separate from the package.
 - [x] Record actual checks, outstanding gaps and the next implementation slice.
 

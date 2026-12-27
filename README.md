@@ -73,6 +73,12 @@ cargo run --locked -p waffle-client -- installed system 100
 cargo run --locked -p waffle-client -- installed flatpak
 # Requires an existing configured remote
 cargo run --locked -p waffle-client -- updates flatpak
+# Replace the example with an ID from the update list
+cargo run --locked -p waffle-client -- update-info flatpak org.gnome.Calculator/x86_64/stable
+# Separate list and exact comparison for runtimes
+cargo run --locked -p waffle-client -- updates flatpak runtime
+cargo run --locked -p waffle-client -- update-info flatpak runtime org.gnome.Platform/x86_64/48
+cargo run --locked -p waffle-client -- runtime-apps flatpak org.gnome.Platform/x86_64/48
 ```
 
 These commands read existing system databases and do not install or refresh
@@ -88,12 +94,20 @@ does not authorize any changes.
 
 Flatpak inventory needs the Flatpak tool and reads the system installation by
 default. Set `flatpak_scope = "user"` to select the daemon owner's installation.
-Catalog search, metadata and `updates flatpak` require an existing remote
-in the selected scope. The latter shows available app updates with abbreviated
-installed and available commits. Cached data can be stale. No runtime or
-other remote is included. If a previous API 2 daemon reports an unsupported
+Catalog search, metadata and update checks require an existing remote
+in the selected scope. `updates flatpak` lists apps. `updates flatpak runtime`
+lists runtimes, including any extensions reported as runtimes by Flatpak.
+Use the ID from the matching list for `update-info`. The daemon checks the
+installed origin, name, architecture and branch before reporting both full
+commits. A cached catalog can be stale and a different commit alone cannot
+establish which version is newer. If a previous API 2 daemon reports an unsupported
 operation, restart it after updating both binaries.
 WaffleOS never adds a remote.
+
+`runtime-apps flatpak ID` reads installed apps that declare a particular
+runtime. It works without a remote. Only apps in the configured installation
+are checked. An empty result cannot tell you whether the runtime is safe to
+remove. See [runtime lookups](docs/ARCHITECTURE.md#flatpak-runtime-updates).
 See [Development](docs/DEVELOPMENT.md) for config details and lifecycle guidance.
 
 **Upgrading from 0.1.x** requires updating both binaries and explicitly
@@ -114,7 +128,7 @@ test the portable Rust workspace.
 | Linux Unix socket, same-user kernel credentials, private runtime directory | Implemented; socket, permissions and lifecycle checks pass |
 | pacman and Flatpak catalogs | Search and metadata for pacman and one configured Flatpak remote. See [dated cache tests](docs/TESTING.md). |
 | Installed packages | Paged Arch and Flatpak inventory with explicit installation scope |
-| Flatpak application updates | Read cached candidates for the selected scope and remote with `updates flatpak` |
+| Flatpak update checks | List apps or runtimes separately and compare full commits for one exact ref |
 | Arch updates and full-upgrade preview | Read existing repository data without applying a plan |
 | Transaction review and journal | Separate library with exact plan review, journal replay and read-only reconciliation |
 | User Flatpak transactions | Opt-in [signed fixture in QEMU](validation/arch/README.md#per-user-flatpak-transaction-guest) for install, update, removal, progress after reconnecting and partial failure recovery checks |

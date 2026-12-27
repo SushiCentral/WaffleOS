@@ -46,6 +46,24 @@ deployment. The installed commit stayed unchanged, and an interrupted
 install could still be repaired and reconciled across service restarts.
 The two runs used the private transaction test service.
 
+The [native Arch run](validation/arch-runtime-reads-2026-12-27.json)
+checked that local runtime declarations were readable without a selected
+remote and that update queries reported the unavailable catalog. The
+[signed empty installation](validation/flatpak-runtime-cache-2026-12-27.json)
+returned zero candidates for both types. In the
+[signed user installation](validation/flatpak-runtime-comparison-2026-12-27.json),
+the public daemon returned one app and one runtime update. The client
+matched all four commit IDs against the independent CLI, identified the
+app declaring that runtime and refused lookups of the wrong kind.
+The server was stopped during these reads.
+
+The [20-stage install test](validation/flatpak-staged-install-container-2026-12-27.json)
+extends staged downloads to installs and repairs. Refusing the app payload
+left zero refs installed. A new review allowed a complete download, then
+the worker exited after deploying the runtime. The service detected that
+partial state after restart and required a separate review to install the
+cached app. The original record required its own verification.
+
 Three API 2 checks cover `waffle-client updates flatpak`. With
 [no remote](validation/arch-app-updates-2026-12-27.json), the client received
 `backend_unavailable`. With a [signed user catalog and no app installed](validation/flatpak-empty-updates-2026-12-27.json)
@@ -64,6 +82,18 @@ The system installation had no apps and refused the absent remote.
 The user installation had one signed synthetic app with an update. The
 validator observed the Flatpak subprocess inside the delegated cgroup,
 checked cleanup, verified both commit identities and removed the package.
+
+The [full commit check](validation/flatpak-exact-comparison-2026-12-27.json)
+at `6872de7` verified both IDs against the independent CLI and rejected
+a different branch. A [clean build](validation/arch-scope-package-2026-12-27.json)
+passed 109 Rust tests in makepkg and the exact 98-file package check.
+The [two-scope VM](validation/system-vm-scope-upgrade-2026-12-27.json)
+at `2560b35` upgraded 0.1.1 to that exact development archive. After the
+initial empty system check, it installed a second signed copy under the
+same remote name and app ID. All four distinct commit IDs matched the
+correct scope and were unchanged after the tests. Both servers were
+stopped, and the packaged service cleaned up both readers. The test
+completed the explicit restart, cross-version refusals and removal.
 
 The [signed upgrade guest](validation/vm-authorized-upgrade-2026-12-27.json)
 uses a disposable signing identity and a separate public keyring. It rejected
@@ -88,6 +118,14 @@ runtime archive. Both successful upgrades passed `pacman -Dk` and exact
 package and file checks. A competing approved request exited with code 25,
 emitted zero events and left the first process and both original marker
 files in place. The interruption and recovery checks ran in the same boot.
+
+The [512 MiB signed-upgrade guest](validation/signed-upgrade-failures-2026-12-27.json)
+ran two failure cases on private copies of the fixture. With zero free
+blocks the helper refused the plan before progress or a journal change.
+An unmanaged file caused libalpm to reject the commit. The file and
+database stayed intact. The journal recorded failure, a retry was blocked
+and the guest CLI returned recovery exit 5. The original installation
+then completed dependency, replacement and interruption checks.
 
 The [polkit guest](validation/polkit-upgrade-2026-12-27.json) used real
 system bus peers with a test-only rule. An unrelated account was denied,
