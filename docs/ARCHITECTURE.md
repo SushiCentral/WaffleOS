@@ -81,6 +81,14 @@ operation decoding; unsupported operations return `unsupported_operation`.
 Malformed/invalid/unauthenticated frames have a null response ID. A successfully
 decoded request gets the original ID even if its backend fails.
 
+The client validates the response against the specific request. A successful
+reply must match the version, correlation ID and operation. Exact metadata,
+provider selection, paging offsets, continuation and list bounds are checked
+before data reaches a caller. Both sides use the same identity, field length
+and resolver checks. Only errors possible before dispatch may lack an ID.
+Unexpected fields, invalid display text and mismatched replies become a
+generic transport error without reflecting the rejected payload.
+
 ```json
 {"version":2,"id":42,"outcome":{"status":"ok","data":{"type":"health","version":"0.2.0","mutations_enabled":false}}}
 ```

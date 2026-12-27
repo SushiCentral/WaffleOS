@@ -38,7 +38,7 @@ impl Client {
             use std::os::unix::fs::{FileTypeExt, MetadataExt};
             use tokio::{io::BufReader, net::UnixStream};
             use waffle_system_api::{
-                API_VERSION, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
+                MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, decode_response,
                 framing::{read_frame, write_frame},
             };
             let directory = waffle_core::runtime::runtime_directory(false)?;
@@ -65,19 +65,7 @@ impl Client {
                 let mut stream = BufReader::new(stream);
                 write_frame(stream.get_mut(), request, MAX_REQUEST_BYTES).await?;
                 let bytes = read_frame(&mut stream, MAX_RESPONSE_BYTES).await?;
-                let response: Response =
-                    serde_json::from_slice(&bytes).map_err(|_| transport_error())?;
-                if response.version != API_VERSION
-                    || (response.id != Some(request.id) && response.id.is_some())
-                {
-                    return Err(transport_error());
-                }
-                if response.id.is_none()
-                    && matches!(response.outcome, waffle_system_api::Outcome::Ok { .. })
-                {
-                    return Err(transport_error());
-                }
-                Ok(response)
+                decode_response(&bytes, request)
             })
             .await
             .map_err(|_| {

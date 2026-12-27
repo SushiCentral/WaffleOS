@@ -2,6 +2,8 @@
 //! Version-two read-only protocol shared by daemon and clients.
 pub mod framing;
 pub mod packages;
+mod response;
+pub use response::decode_response;
 
 use packages::{
     FlatpakUpdates, InstalledQuery, InstalledResults, PackageCandidate, PackageQuery,

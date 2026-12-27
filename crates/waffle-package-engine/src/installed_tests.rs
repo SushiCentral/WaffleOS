@@ -2,6 +2,7 @@
 use super::*;
 use crate::process::{CommandRunner, ReadCommand};
 use std::sync::Mutex;
+use waffle_system_api::packages::InstallationScope;
 
 struct Fixture {
     output: String,

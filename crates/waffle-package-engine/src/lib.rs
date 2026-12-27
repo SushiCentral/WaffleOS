@@ -8,9 +8,11 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio::sync::Semaphore;
 use waffle_core::{ErrorCode, Result, WaffleError};
 use waffle_system_api::packages::{
-    FlatpakUpdates, InstallationScope, InstalledPackage, InstalledQuery, InstalledResults,
-    MAX_PACKAGE_UPDATES, PackageCandidate, PackageQuery, PackageSource, PackageUpdate,
-    PackageUpdates, ProviderFailure, SearchResults, UpgradePreview, validate_id,
+    FlatpakUpdates, InstalledPackage, InstalledQuery, InstalledResults, MAX_PACKAGE_UPDATES,
+    MAX_SEARCH_RESULTS, MAX_UPGRADE_PREVIEW_ITEMS, PackageCandidate, PackageQuery, PackageSource,
+    PackageUpdate, PackageUpdates, ProviderFailure, SearchResults, UpgradePreview,
+    valid_package_update, validate_candidate, validate_id, validate_installed,
+    validate_upgrade_preview,
 };
 
 pub use providers::NativeProvider;
@@ -102,8 +104,8 @@ impl PackageEngine {
         result
             .candidates
             .dedup_by(|a, b| a.source == b.source && a.scope == b.scope && a.id == b.id);
-        result.truncated = result.candidates.len() > 100;
-        result.candidates.truncate(100);
+        result.truncated = result.candidates.len() > MAX_SEARCH_RESULTS;
+        result.candidates.truncate(MAX_SEARCH_RESULTS);
         Ok(result)
     }
 
@@ -189,12 +191,7 @@ impl PackageEngine {
             .ok_or_else(unavailable)?
             .updates()
             .await?;
-        if packages.iter().any(|package| {
-            !valid_installed_name(&package.name)
-                || !valid_package_version(&package.installed_version)
-                || !valid_package_version(&package.available_version)
-                || package.installed_version == package.available_version
-        }) {
+        if !packages.iter().all(valid_package_update) {
             return Err(backend_failure());
         }
         packages.sort_by(|left, right| left.name.cmp(&right.name));
@@ -212,157 +209,32 @@ impl PackageEngine {
     /// Resolve the complete cached-metadata system upgrade plan without applying it.
     pub async fn upgrade_preview(&self) -> Result<UpgradePreview> {
         let _permit = self.gate.try_acquire().map_err(|_| busy())?;
-        let preview = self
+        let mut preview = self
             .providers
             .get(&PackageSource::System)
             .ok_or_else(unavailable)?
             .upgrade_preview()
             .await?;
-        validate_upgrade_preview(preview)
-    }
-}
-
-/// A deliberately low cap leaves the worst-case serialized response below one MiB.
-pub(crate) const MAX_UPGRADE_PREVIEW_ITEMS: usize = 500;
-
-fn validate_upgrade_preview(mut preview: UpgradePreview) -> Result<UpgradePreview> {
-    let item_count = preview
-        .additions
-        .len()
-        .checked_add(preview.removals.len())
-        .and_then(|count| count.checked_add(preview.replacements.len()))
-        .ok_or_else(backend_failure)?;
-    if item_count > MAX_UPGRADE_PREVIEW_ITEMS
-        || preview.additions.iter().any(|addition| {
-            !valid_installed_name(&addition.name)
-                || !valid_package_version(&addition.available_version)
-                || addition
-                    .installed_version
-                    .as_deref()
-                    .is_some_and(|version| !valid_package_version(version))
-                || !valid_installed_name(&addition.repository)
-        })
-        || preview.removals.iter().any(|package| {
-            !valid_installed_name(&package.name) || !valid_package_version(&package.version)
-        })
-        || preview.replacements.iter().any(|replacement| {
-            !valid_installed_name(&replacement.old_name)
-                || !valid_installed_name(&replacement.new_name)
-                || replacement.old_name == replacement.new_name
-        })
-    {
-        return Err(backend_failure());
-    }
-
-    preview
-        .additions
-        .sort_by(|left, right| left.name.cmp(&right.name));
-    preview
-        .removals
-        .sort_by(|left, right| left.name.cmp(&right.name));
-    preview.replacements.sort_by(|left, right| {
-        (&left.old_name, &left.new_name).cmp(&(&right.old_name, &right.new_name))
-    });
-
-    if preview
-        .additions
-        .windows(2)
-        .any(|pair| pair[0].name == pair[1].name)
-        || preview
+        if preview.additions.len() + preview.removals.len() + preview.replacements.len()
+            > MAX_UPGRADE_PREVIEW_ITEMS
+        {
+            return Err(backend_failure());
+        }
+        preview
+            .additions
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        preview
             .removals
-            .windows(2)
-            .any(|pair| pair[0].name == pair[1].name)
-        || preview.replacements.windows(2).any(|pair| {
-            pair[0].old_name == pair[1].old_name && pair[0].new_name == pair[1].new_name
-        })
-        || preview.additions.iter().any(|addition| {
-            preview
-                .removals
-                .binary_search_by(|package| package.name.cmp(&addition.name))
-                .is_ok()
-        })
-        || preview.replacements.iter().any(|replacement| {
-            preview
-                .removals
-                .binary_search_by(|package| package.name.cmp(&replacement.old_name))
-                .is_err()
-                || preview
-                    .additions
-                    .binary_search_by(|addition| addition.name.cmp(&replacement.new_name))
-                    .is_err()
-        })
-    {
-        return Err(backend_failure());
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        preview.replacements.sort_by(|left, right| {
+            (&left.old_name, &left.new_name).cmp(&(&right.old_name, &right.new_name))
+        });
+
+        validate_upgrade_preview(&preview)?;
+        Ok(preview)
     }
-    Ok(preview)
 }
 
-fn validate_installed(item: &InstalledPackage, source: PackageSource) -> Result<()> {
-    let identity_valid = match source {
-        PackageSource::System => {
-            valid_installed_name(&item.id)
-                && item.name == item.id
-                && item.scope == InstallationScope::System
-                && item.origin.is_none()
-                && item.version.as_deref().is_some_and(valid_package_version)
-        }
-        PackageSource::Flatpak => {
-            validate_id(source, &item.id).is_ok()
-                && item
-                    .version
-                    .as_deref()
-                    .is_none_or(|s| !s.is_empty() && safe_text(s, 128))
-        }
-    };
-    if item.source != source
-        || !identity_valid
-        || item.name.is_empty()
-        || !safe_text(&item.name, 256)
-        || item
-            .origin
-            .as_deref()
-            .is_some_and(|s| s.is_empty() || !safe_text(s, 128))
-    {
-        return Err(backend_failure());
-    }
-    Ok(())
-}
-
-fn validate_candidate(item: &PackageCandidate, source: PackageSource) -> Result<()> {
-    if item.source != source
-        || (source == PackageSource::System && item.scope != InstallationScope::System)
-        || validate_id(source, &item.id).is_err()
-        || !safe_text(&item.name, 256)
-        || item.name.is_empty()
-        || !safe_text(&item.origin, 128)
-        || item.origin.is_empty()
-        || item.summary.as_deref().is_some_and(|s| !safe_text(s, 2048))
-        || item.version.as_deref().is_some_and(|s| !safe_text(s, 128))
-    {
-        return Err(backend_failure());
-    }
-    Ok(())
-}
-
-fn valid_installed_name(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|first| first != b'-' && first != b'.')
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"@._+-".contains(&byte))
-}
-
-fn valid_package_version(value: &str) -> bool {
-    !value.is_empty() && safe_text(value, 256) && !value.chars().any(char::is_whitespace)
-}
-
-fn safe_text(value: &str, limit: usize) -> bool {
-    value.len() <= limit && !value.chars().any(char::is_control)
-}
 fn unavailable() -> WaffleError {
     WaffleError::new(
         ErrorCode::BackendUnavailable,

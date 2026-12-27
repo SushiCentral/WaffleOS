@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Provider-independent package values and validation.
+mod validation;
 use serde::{Deserialize, Serialize};
+pub use validation::*;
 use waffle_core::{ErrorCode, Result, WaffleError};
 
 /// Initial package providers. No implicit AUR or Snap support.

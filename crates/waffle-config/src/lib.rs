@@ -92,15 +92,7 @@ impl Config {
     }
 }
 
-/// A configured remote is a name, never a path, URL, or option.
-pub fn valid_remote(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value.as_bytes()[0].is_ascii_alphanumeric()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
+pub use waffle_system_api::packages::valid_remote;
 
 fn invalid() -> WaffleError {
     WaffleError::new(

@@ -6,15 +6,8 @@ use waffle_config::valid_remote;
 use waffle_core::Result;
 use waffle_system_api::packages::{
     FlatpakUpdate, FlatpakUpdates, InstallationScope, MAX_PACKAGE_UPDATES, PackageSource,
-    validate_id,
+    valid_app_update, valid_commit_prefix, validate_id,
 };
-
-fn prefix(text: &str) -> bool {
-    (12..=64).contains(&text.len())
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
 
 fn row(line: &str) -> Result<(&str, &str, &str)> {
     let mut cols = line.split('\t');
@@ -23,7 +16,7 @@ fn row(line: &str) -> Result<(&str, &str, &str)> {
     else {
         return Err(backend_failure());
     };
-    if !prefix(commit) || !valid_remote(origin) {
+    if !valid_commit_prefix(commit) || !valid_remote(origin) {
         return Err(backend_failure());
     }
     Ok((reference, origin, commit))
@@ -85,15 +78,7 @@ impl PackageEngine {
             .await?;
         if !valid_remote(&result.remote)
             || result.truncated
-            || result.packages.iter().any(|item| {
-                let active = &item.installed_commit_prefix;
-                let available = &item.available_commit_prefix;
-                validate_id(PackageSource::Flatpak, &item.id).is_err()
-                    || !prefix(active)
-                    || !prefix(available)
-                    || active.starts_with(available)
-                    || available.starts_with(active)
-            })
+            || !result.packages.iter().all(valid_app_update)
         {
             return Err(backend_failure());
         }
