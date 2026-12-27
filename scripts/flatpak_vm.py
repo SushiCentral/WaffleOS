@@ -17,6 +17,7 @@ import socket
 import stat
 import sys
 
+FIXTURE_UID = 10001
 PORT = 39681
 URL = f"http://127.0.0.1:{PORT}"
 
@@ -47,7 +48,7 @@ def require(condition, message: str) -> None:
 
 
 def boundary() -> None:
-    require(sys.platform == "linux" and os.getuid() == os.geteuid() == 10001,
+    require(sys.platform == "linux" and os.getuid() == os.geteuid() == FIXTURE_UID,
             "Requires the ordinary fixture user.")
     require({name for _, name in socket.if_nameindex()} == {"lo"}
             and not Path("/var/run/docker.sock").exists(), "Requires isolated networking.")
@@ -58,14 +59,14 @@ def boundary() -> None:
                  and os.environ.get("WAFFLE_FLATPAK_TRANSACTION_TESTS") == "1")
     require(guest or container, "Disposable Flatpak fixture marker missing.")
     home = ROOT.parent.lstat()
-    require(stat.S_ISDIR(home.st_mode) and home.st_uid == 10001
+    require(stat.S_ISDIR(home.st_mode) and home.st_uid == FIXTURE_UID
             and not home.st_mode & 0o022 and ROOT.parent.resolve() == ROOT.parent,
             "Unsafe fixture home.")
 
 
 def private(path: Path) -> None:
     info = path.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 10001
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == FIXTURE_UID
             and stat.S_IMODE(info.st_mode) == 0o700 and path.resolve() == path,
             "Unsafe fixture directory.")
 
@@ -87,7 +88,7 @@ def exclusive():
     try:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
-                and info.st_uid == 10001 and info.st_nlink == 1, "Unsafe writer lock.")
+                and info.st_uid == FIXTURE_UID and info.st_nlink == 1, "Unsafe writer lock.")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     finally:
@@ -121,7 +122,7 @@ def commit(value: str) -> str:
 
 def keyfile_bytes(path: Path) -> bytes:
     info = path.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == 10001 and info.st_nlink == 1
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == FIXTURE_UID and info.st_nlink == 1
             and not info.st_mode & 0o022 and 0 < info.st_size <= MAX_PLAN
             and path.resolve() == path, "Unsafe repository data.")
     return path.read_bytes()

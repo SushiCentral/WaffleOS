@@ -94,14 +94,18 @@ class PackageTests(unittest.TestCase):
 
     def test_cached_inventory_detects_notice_tampering(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            # Windows runners can expose a short (8.3) temporary path.
+            base = Path(directory).resolve(strict=True)
             digest = hashlib.sha256(b"{}rustc test").hexdigest()
             destination = base / digest
             destination.mkdir()
-            (destination / "notice.txt").write_bytes(b"modified")
+            (destination / "README.txt").write_text("Test dependency notices", encoding="utf-8")
+            (destination / "notice.txt").write_bytes(b"original")
             (destination / "inventory.json").write_text(json.dumps({"packages": [], "rust_standard_library": {"files": [{"path": "notice.txt", "sha256": hashlib.sha256(b"original").hexdigest()}]}}))
             with patch.object(package, "LICENSE_DIRECTORY", base), patch.object(package.subprocess, "run") as run, patch.object(package.subprocess, "check_output", return_value="rustc test"), patch.object(package, "binary_dependencies", return_value=[]):
                 run.return_value.stdout = b"{}"
+                self.assertEqual(package.licenses(), destination)
+                (destination / "notice.txt").write_bytes(b"modified")
                 with self.assertRaisesRegex(package.PackageError, "failed verification"):
                     package.licenses()
 

@@ -225,11 +225,22 @@ class BoundaryTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "requires Linux file locking")
     def test_shared_writer_lock_rejects_contention_and_symlinks(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(worker, "ROOT", Path(directory)):
+        # CI users own their temporary files. The isolated guest keeps its fixed UID.
+        self.assertEqual(worker.FIXTURE_UID, 10001)
+        with tempfile.TemporaryDirectory() as directory, patch.object(worker, "ROOT", Path(directory)), \
+                patch.object(worker, "FIXTURE_UID", os.geteuid()):
             with worker.exclusive():
                 with self.assertRaises(BlockingIOError), worker.exclusive():
                     self.fail("concurrent writer admitted")
             lock = Path(directory) / "writer.lock"
+            with patch.object(worker, "FIXTURE_UID", os.geteuid() + 1):
+                with self.assertRaisesRegex(worker.Refusal, "Unsafe writer lock"), worker.exclusive():
+                    self.fail("lock owned by another user admitted")
+            alias = lock.with_suffix(".alias")
+            alias.hardlink_to(lock)
+            with self.assertRaisesRegex(worker.Refusal, "Unsafe writer lock"), worker.exclusive():
+                self.fail("hard-linked lock admitted")
+            alias.unlink()
             lock.rename(lock.with_suffix(".first"))
             lock.symlink_to(lock.with_suffix(".first"))
             with self.assertRaises(OSError), worker.exclusive():
