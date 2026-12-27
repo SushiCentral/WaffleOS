@@ -133,6 +133,37 @@ class BoundaryTests(unittest.TestCase):
                 fixture.prepare_read_fixture()
             run.assert_not_called()
 
+    def test_system_fixture_checks_guest_and_empty_installation_before_setup(self):
+        with patch.object(readers, "require_markers", side_effect=vm.native.ValidationError("marker")), \
+                patch.object(readers, "flatpak") as query, patch.object(fixture, "export_signed") as sign:
+            with self.assertRaisesRegex(vm.native.ValidationError, "marker"):
+                readers.seed_system()
+            query.assert_not_called()
+            sign.assert_not_called()
+        for interfaces, output in (([(1, "lo"), (2, "eth0")], []),
+                                   ([(1, "lo")], ["remote"]),
+                                   ([(1, "lo")], ["", worker.RUNTIME])):
+            with self.subTest(output=output), patch.object(readers, "require_markers"), \
+                    patch.object(readers.socket, "if_nameindex", return_value=interfaces), \
+                    patch.object(Path, "exists", return_value=False), \
+                    patch.object(readers, "flatpak", side_effect=output), \
+                    patch.object(Path, "mkdir") as mkdir, patch.object(fixture, "export_signed") as sign:
+                with self.assertRaises(vm.native.ValidationError):
+                    readers.seed_system()
+                mkdir.assert_not_called()
+                sign.assert_not_called()
+
+    def test_scope_fixtures_reject_any_shared_commit(self):
+        user = ("a" * 64, "b" * 64)
+        with patch.object(readers, "require_markers"), patch.object(vm, "user_command"), \
+                patch.object(readers, "native_commits", side_effect=[user, (user[1], "c" * 64)]), \
+                patch.object(readers, "configure"), patch.object(readers, "check_system_scope"), \
+                patch.object(readers, "seed_system"), patch.object(readers, "check_installed_scope") as check, \
+                patch("builtins.print"):
+            with self.assertRaisesRegex(vm.native.ValidationError, "distinct"):
+                readers.run()
+            check.assert_not_called()
+
     def test_catalog_isolation_requires_empty_system_inventory_and_explicit_failure(self):
         empty = {"results": {"total": 0, "packages": [], "failures": []}}
         error = {"outcome": {"status": "error", "error": {"code": "backend_failure"}}}

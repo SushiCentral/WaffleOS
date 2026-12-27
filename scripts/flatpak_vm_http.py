@@ -18,6 +18,8 @@ from urllib.parse import unquote, urlsplit
 from flatpak_vm import APP, ENV, ROOT, require, URL, PORT
 
 MAX_OBJECT = 4 * 1024 * 1024
+SYSTEM_ROOT = Path("/var/lib/waffle-system-fixture")
+SYSTEM_URL = f"http://127.0.0.1:{PORT + 1}"
 
 
 def public_path(repo: Path, request: str) -> Path | None:
@@ -43,14 +45,14 @@ class Repository(BaseHTTPRequestHandler):
         self.respond(True)
 
     def respond(self, body):
-        path = public_path(ROOT / "repo", self.path)
+        path = public_path(self.server.repository, self.path)
         if path is None or path.stat().st_size > MAX_OBJECT:
             self.send_error(404)
             return
         # Block only the app's large, unique object. In a new installation
         # the runtime must be able to finish before this fault is injected.
         if (path.suffix == ".filez" and path.stat().st_size >= 384 * 1024
-                and (ROOT / "block-payload").exists()):
+                and self.server.inject_faults and (ROOT / "block-payload").exists()):
             self.server.denied.set()
             self.send_error(404)
             return
@@ -64,7 +66,7 @@ class Repository(BaseHTTPRequestHandler):
             # override while a real app object is still in flight. It never
             # modifies the repository, the signed content or the test plan.
             if (path.suffix == ".filez" and len(data) >= 384 * 1024
-                    and (ROOT / "intervene").exists()):
+                    and self.server.inject_faults and (ROOT / "intervene").exists()):
                 half = len(data) // 2
                 self.wfile.write(data[:half])
                 self.wfile.flush()
@@ -84,10 +86,15 @@ class Repository(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def serve():
+def serve(*, system_fixture: bool = False):
     """Serve a single bounded, loopback-only repository during one worker call."""
-    with ThreadingHTTPServer(("127.0.0.1", PORT), Repository) as server:
-        require(URL == f"http://127.0.0.1:{server.server_port}", "Unexpected fixture address.")
+    port, url = (PORT + 1, SYSTEM_URL) if system_fixture else (PORT, URL)
+    with ThreadingHTTPServer(("127.0.0.1", port), Repository) as server:
+        require(url == f"http://127.0.0.1:{server.server_port}", "Unexpected fixture address.")
+        # The system fixture is in a root-owned guest directory. It never
+        # reads the ordinary account's fault markers or runs override commands.
+        server.repository = (SYSTEM_ROOT if system_fixture else ROOT) / "repo"
+        server.inject_faults = not system_fixture
         server.denied = threading.Event()
         server.intervened = threading.Event()
         server.lock = threading.Lock()

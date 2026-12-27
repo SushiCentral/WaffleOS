@@ -23,20 +23,21 @@ def run(*args: str) -> str:
     return cmd.stdout
 
 
-def publish(version: str) -> None:
+def export_signed(version: str, root: Path) -> None:
+    """Create the private repository and signed objects without registering a remote."""
     require(version in ("one", "two", "three", "during-transfer", "four"), "Unknown fixture version.")
-    repo = str(ROOT / "repo")
-    keys = str(ROOT / "keys")
+    repo = str(root / "repo")
+    keys = str(root / "keys")
     if version == "one":
-        (ROOT / "keys").mkdir(mode=0o700)
+        (root / "keys").mkdir(mode=0o700)
         run("gpg", "--homedir", keys, "--batch", "--passphrase", "", "--quick-generate-key",
             "Waffle VM fixture <fixture@example.invalid>", "ed25519", "sign", "1d")
     listing = run("gpg", "--homedir", keys, "--with-colons", "--list-keys")
     fingerprint, = (row.split(":")[9] for row in listing.splitlines() if row.startswith("fpr:"))
     signing = [f"--gpg-sign={fingerprint}", f"--gpg-homedir={keys}"]
-    app = ROOT / "app"
+    app = root / "app"
     if version == "one":
-        runtime = ROOT / "platform"
+        runtime = root / "platform"
         for path in (runtime / "usr/bin", runtime / "files", runtime / "export",
                      app / "files/bin", app / "export"):
             path.mkdir(parents=True)
@@ -61,8 +62,14 @@ def publish(version: str) -> None:
     run("flatpak", "build-export", "--arch=x86_64", *signing, repo, str(app), "stable")
     run("flatpak", "build-update-repo", *signing, repo)
     if version == "one":
-        public = ROOT / "fixture.asc"
+        public = root / "fixture.asc"
         public.write_text(run("gpg", "--homedir", keys, "--armor", "--export", fingerprint))
+
+
+def publish(version: str) -> None:
+    export_signed(version, ROOT)
+    if version == "one":
+        public = ROOT / "fixture.asc"
         with serve():
             run("flatpak", "--user", "remote-add", f"--gpg-import={public}", REMOTE, URL)
         config = keyfile_bytes(DATA / "repo/config")
