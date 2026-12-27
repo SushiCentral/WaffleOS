@@ -140,6 +140,28 @@ class BoundaryTests(unittest.TestCase):
             with self.assertRaises(OSError), worker.exclusive():
                 self.fail("symlink followed")
 
+    def test_cached_deployment_matches_exact_update_except_a_warmed_download(self):
+        change = {"action": "update", "reference": worker.APP, "remote": worker.REMOTE,
+                  "from_commit": "1" * 64, "to_commit": "2" * 64, "download_bytes": 412000,
+                  "permissions_before": ["Context.shared=ipc"],
+                  "permissions_after": ["Context.shared=network"]}
+        plan = {"intent": worker.request("update"), "basis": "c" * 64, "changes": [change]}
+        cached = {**plan, "changes": [{**change, "download_bytes": 0}]}
+        self.assertTrue(worker.cached_update_matches(plan, plan))
+        self.assertTrue(worker.cached_update_matches(plan, cached))
+        self.assertEqual(change["download_bytes"], 412000)
+        for field, replacement in (("download_bytes", False), ("download_bytes", None),
+                                   ("download_bytes", 1), ("download_bytes", -1), ("action", "install"),
+                                   ("reference", worker.RUNTIME), ("remote", "someone-else"),
+                                   ("from_commit", "3" * 64), ("to_commit", "4" * 64),
+                                   ("permissions_before", []), ("permissions_after", [])):
+            changed = {**cached, "changes": [{**cached["changes"][0], field: replacement}]}
+            with self.subTest(field=field, value=replacement):
+                self.assertFalse(worker.cached_update_matches(plan, changed))
+        for bad in ({"intent": worker.request("install")}, {"basis": "d" * 64},
+                    {"changes": []}, {"changes": [change, change]}, {"other": "ignored"}):
+            self.assertFalse(worker.cached_update_matches(plan, {**cached, **bad}))
+
     def test_permission_review_distinguishes_types_and_sizes(self):
         self.assertNotEqual(worker.canonical({"download_bytes": 0}),
                             worker.canonical({"download_bytes": False}))
@@ -206,6 +228,8 @@ class BoundaryTests(unittest.TestCase):
             "live progress: event 4, operation 2, bytes 390000",
             "live progress: event 2, operation 1, bytes 10",
             "live progress: event 3, operation 1, bytes 391000",
+            "live progress: event 3, operation 1, bytes 392000",
+            "Flatpak staged 394000 bytes before override refusal",
             "Flatpak payload refused by fixture",
             "live progress: event 4, operation 2, bytes 1686",
             "live progress: event 6, operation 1, bytes 395678",
@@ -236,6 +260,9 @@ class BoundaryTests(unittest.TestCase):
                      output.replace("bytes 395678", "bytes 0"),
                      output.replace("served 402468", "served 0"),
                      output.replace("bytes 391000", "bytes 0"),
+                     output.replace("staged 394000", "staged 0"),
+                     output.replace("bytes 392000", "bytes 0"),
+                     output.replace("phase: update-stopped-before-deployment", ""),
                      output.replace("event 4, operation 2, bytes 1686", ""),
                      output.replace("operation 2,", "operation 3,"), output * 2, output + "x" * 65536):
             with self.assertRaises(vm.native.ValidationError):

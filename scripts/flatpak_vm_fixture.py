@@ -24,7 +24,7 @@ def run(*args: str) -> str:
 
 
 def publish(version: str) -> None:
-    require(version in ("one", "two", "three", "four"), "Unknown fixture version.")
+    require(version in ("one", "two", "three", "during-transfer", "four"), "Unknown fixture version.")
     repo = str(ROOT / "repo")
     keys = str(ROOT / "keys")
     if version == "one":
@@ -50,7 +50,7 @@ def publish(version: str) -> None:
     executable.chmod(0o755)
     # A distinct, incompressible payload makes the transfer observable.
     (app / "files/payload").write_bytes(os.urandom(384 * 1024))
-    expanded = version in ("three", "four")
+    expanded = version in ("three", "during-transfer", "four")
     shared = "network;" if expanded else "ipc;"
     extra = ("filesystems=xdg-download:ro;\n"
              "[Session Bus Policy]\norg.freedesktop.Notifications=talk\n") if expanded else ""
@@ -81,8 +81,17 @@ def change_settings(action: str) -> None:
         run("flatpak", "--user", "override", "--nosocket=wayland", app)
         require("!wayland" in run("flatpak", "--user", "override", "--show", app),
                 "The test override is missing.")
-    elif action == "save-override":
-        saved = ROOT / "observed-override"
+    elif action == "intervene":
+        _, _, installed = Adapter().snapshot()
+        require(set(installed) == {APP, RUNTIME}, "Missing update target.")
+        (ROOT / "intervene").touch(mode=0o600, exist_ok=False)
+    elif action in ("save-override", "save-intervention"):
+        intervention = action == "save-intervention"
+        if intervention:
+            require("!wayland" in run("flatpak", "--user", "override", "--show", app),
+                    "No permission change arrived during transfer.")
+            (ROOT / "intervene").unlink()
+        saved = ROOT / ("observed-intervention" if intervention else "observed-override")
         require(not os.path.lexists(saved) and overrides.resolve(strict=True) == overrides
                 and list(overrides.iterdir()) == [overrides / app]
                 and b"!wayland" in keyfile_bytes(overrides / app), "Unexpected override data.")
@@ -156,7 +165,7 @@ def main() -> None:
         return
     with exclusive():
         if action in ("add-override", "save-override", "add-global-override", "save-global-override",
-                      "rename-remote-title", "restore-remote-title"):
+                      "intervene", "save-intervention", "rename-remote-title", "restore-remote-title"):
             change_settings(action)
             print("true")
             return

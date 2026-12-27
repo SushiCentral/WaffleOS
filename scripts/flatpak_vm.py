@@ -212,6 +212,20 @@ def compare(plan: dict, trust: str, installed: dict) -> str | None:
     return None
 
 
+def cached_update_matches(review: dict, local: dict) -> bool:
+    """After a verified download only the cached size may fall to zero."""
+    if (len(review["changes"]) != 1 or len(local["changes"]) != 1
+            or review["intent"] != request("update")):
+        return False
+    shown, resolved = review["changes"][0], local["changes"][0]
+    if shown["reference"] != APP or shown["action"] != "update":
+        return False
+    size = resolved["download_bytes"]
+    if type(size) is not int or size not in (0, shown["download_bytes"]):
+        return False
+    return canonical({**review, "changes": [{**shown, "download_bytes": size}]}) == canonical(local)
+
+
 class Adapter:
     """Single-use resolver. The final decision happens in libflatpak's ready signal."""
 
@@ -319,8 +333,53 @@ class Adapter:
         if mode == "verify":
             items = inspect_changes(payload, trust, installed)
             return {"result": "observed", "items": items} if items else {"result": "unknown"}
+        # Narrow only the single-app update. The multi-ref install fixture
+        # deliberately exercises a real partial deployment and its recovery.
+        staged = mode == "apply" and intent["action"] == "update"
+        finished = self.transaction(installation, mode, intent, trust, installed, payload,
+                                    download_only=staged)
+        if staged and self.started:
+            if not finished or self.denied or self.operations != [APP]:
+                return {"result": "unknown"}
+            try:
+                installation, latest_trust, latest = self.snapshot()
+            except Refusal:
+                # The authorized download finished. No deployment has been
+                # attempted, but an external writer may have changed state.
+                return {"result": "recheck_failed"}
+            if (latest_trust, latest) != (trust, installed):
+                return {"result": "unknown"}
+            # A fresh transaction must resolve the approved commit without
+            # pulling more data. Revalidate again in that transaction's ready.
+            self.plan = None
+            self.operations = []
+            finished = self.transaction(installation, mode, intent, trust, installed, payload,
+                                        deploy_cached=True)
+        _, final_trust, final = self.snapshot()
+        if self.started:
+            if not self.denied and finished and self.plan is not None:
+                expected = [change["reference"] for change in self.plan["changes"]]
+                if (sorted(self.operations) == expected
+                        and compare(payload, final_trust, final) == "applied"):
+                    return {"result": "verified", "operations": self.operations,
+                            "transferred_bytes": sum(self.downloads.values())}
+            return {"result": "unknown"}
+        if self.operations or (final_trust, final) != (trust, installed):
+            return {"result": "unknown"}
+        if self.denied or self.plan is None or finished:
+            return {"result": "refused"}
+        return {"result": "plan" if mode == "plan" else "changed", "plan": self.plan}
+
+    def transaction(self, installation, mode, intent, trust, installed, payload, *,
+                    download_only=False, deploy_cached=False):
         tx = self.f.Transaction.new_for_installation(installation)
         tx.set_no_interaction(True)
+        if download_only:
+            tx.set_no_deploy(True)
+            require(tx.get_no_deploy(), "Download-only transaction unavailable.")
+        if deploy_cached:
+            tx.set_no_pull(True)
+            require(tx.get_no_pull(), "Cache-only transaction unavailable.")
         tx.set_disable_related(True)
         tx.set_include_unused_uninstall_ops(False)
         tx.set_disable_auto_pin(True)
@@ -339,7 +398,11 @@ class Adapter:
             try:
                 require(not self.denied and self.plan is None, "Invalid transaction.")
                 self.plan = self.resolve(transaction, intent, trust, installed)
-                if mode != "apply" or canonical(self.plan) != canonical(payload):
+                if mode != "apply":
+                    return False
+                if deploy_cached:
+                    require(cached_update_matches(payload, self.plan), "Cached update differs.")
+                elif canonical(self.plan) != canonical(payload):
                     return False
                 self.started = True
                 return True
@@ -371,26 +434,14 @@ class Adapter:
         if intent["action"] == "install":
             tx.add_install(REMOTE, APP, None)
         elif intent["action"] == "update":
-            tx.add_update(APP, None, None)
+            target = payload["changes"][0]["to_commit"] if deploy_cached else None
+            tx.add_update(APP, None, target)
         else:
             tx.add_uninstall(APP)
         try:
-            finished = tx.run(None)
+            return tx.run(None)
         except self.glib.Error:
-            finished = False
-        _, final_trust, final = self.snapshot()
-        if self.started:
-            expected = [change["reference"] for change in self.plan["changes"]]
-            if (not self.denied and finished and sorted(self.operations) == expected
-                    and compare(payload, final_trust, final) == "applied"):
-                return {"result": "verified", "operations": self.operations,
-                        "transferred_bytes": sum(self.downloads.values())}
-            return {"result": "unknown"}
-        if self.operations or (final_trust, final) != (trust, installed):
-            return {"result": "unknown"}
-        if self.denied or self.plan is None or finished:
-            return {"result": "refused"}
-        return {"result": "plan" if mode == "plan" else "changed", "plan": self.plan}
+            return False
 
 
 def main() -> int:
@@ -411,6 +462,11 @@ def main() -> int:
             reply = adapter.run(sys.argv[1], payload)
             if reply["result"] == "verified":
                 reply["payload_bytes"] = server.payload_bytes
+            elif reply["result"] == "recheck_failed":
+                if server.intervened.is_set() and server.payload_bytes >= 384 * 1024:
+                    reply = {"result": "staged_drift", "payload_bytes": server.payload_bytes}
+                else:
+                    reply = {"result": "unknown"}
             elif reply["result"] == "unknown" and server.denied.is_set():
                 reply = {"result": "transfer_failed"}
     except Exception:

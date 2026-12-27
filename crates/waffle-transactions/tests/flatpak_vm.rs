@@ -325,6 +325,43 @@ async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
     assert_eq!(UserFlatpak.verify(&install.plan).await, None);
     println!("phase: reapproved-update");
 
+    // The loopback server pauses a real payload mid-transfer. An external
+    // Flatpak command changes the app's overrides while the worker owns its
+    // lock. The cached content must never be deployed on the stale review.
+    assert_eq!(read("during-transfer").await?, after);
+    let race = service
+        .prepare("transfer-drift", intent(Action::Update))
+        .await?;
+    assert_ne!(race.plan.changes[0].to_commit, replacement.to_commit);
+    change_settings("intervene")
+        .await
+        .map_err(|_| Failure::Planning)?;
+    let interrupted = execute(service, &race).await?;
+    assert!(matches!(interrupted.state, State::OutcomeUnknown { .. }));
+    assert_eq!(
+        service.reconcile(race.id).await,
+        Err(Failure::ReconciliationRequired)
+    );
+    assert_eq!(
+        service
+            .prepare("blocked-remove", intent(Action::Remove))
+            .await,
+        Err(Failure::ReconciliationRequired)
+    );
+    change_settings("save-intervention")
+        .await
+        .map_err(|_| Failure::Planning)?;
+    assert_eq!(read("inventory").await?, after);
+    let reconciled = service.reconcile(race.id).await?;
+    assert_eq!(
+        reconciled.state,
+        State::Reconciled {
+            effect: Effect::Unchanged
+        }
+    );
+    assert_eq!(service.execute(race.id, race.revision).await?, reconciled);
+    println!("phase: update-stopped-before-deployment");
+
     let removal = service.prepare("remove", intent(Action::Remove)).await?;
     assert_eq!(removal.plan.changes.len(), 1);
     assert_eq!(removal.plan.changes[0].from_commit, replacement.to_commit);

@@ -11,10 +11,11 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
+import subprocess
 import threading
 from urllib.parse import unquote, urlsplit
 
-from flatpak_vm import ROOT, require, URL, PORT
+from flatpak_vm import APP, ENV, ROOT, require, URL, PORT
 
 MAX_OBJECT = 4 * 1024 * 1024
 
@@ -59,7 +60,24 @@ class Repository(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if body:
-            self.wfile.write(data)
+            # The fixture asks the independent Flatpak CLI to change an
+            # override while a real app object is still in flight. It never
+            # modifies the repository, the signed content or the test plan.
+            if (path.suffix == ".filez" and len(data) >= 384 * 1024
+                    and (ROOT / "intervene").exists()):
+                half = len(data) // 2
+                self.wfile.write(data[:half])
+                self.wfile.flush()
+                with self.server.lock:
+                    if not self.server.intervened.is_set():
+                        subprocess.run(["/usr/bin/flatpak", "--user", "override",
+                                        "--nosocket=wayland", APP.split("/")[1]],
+                                       env=ENV, check=True, timeout=20, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        self.server.intervened.set()
+                self.wfile.write(data[half:])
+            else:
+                self.wfile.write(data)
             if path.suffix == ".filez":
                 with self.server.lock:
                     self.server.payload_bytes += len(data)
@@ -71,6 +89,7 @@ def serve():
     with ThreadingHTTPServer(("127.0.0.1", PORT), Repository) as server:
         require(URL == f"http://127.0.0.1:{server.server_port}", "Unexpected fixture address.")
         server.denied = threading.Event()
+        server.intervened = threading.Event()
         server.lock = threading.Lock()
         server.payload_bytes = 0
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)

@@ -21,11 +21,11 @@ import validate_system as vm
 TEST = "signed_flatpak_lifecycle"
 PHASES = ("full-review-required", "client-reconnected", "signed-install",
           "permission-changes-reviewed", "permission-override-refused", "global-override-refused",
-          "failed-download", "reapproved-update",
+          "failed-download", "reapproved-update", "update-stopped-before-deployment",
           "verified-removal", "reconciled-journal", "external-runtime-change",
           "partial-inventory-verified", "partial-install-quarantined", "remote-change-refused",
           "repair-requires-consent", "missing-app-repaired", "original-install-reconciled")
-TRANSFERS = ("install", "failed_update", "updated", "partial_install", "repair")
+TRANSFERS = ("install", "failed_update", "updated", "stopped_update", "partial_install", "repair")
 
 
 def stage(tests: Path, workspace: Path) -> None:
@@ -71,10 +71,13 @@ def parse_result(result: subprocess.CompletedProcess) -> dict:
                    and payloads[3] >= 384 * 1024
                    and evidence.splitlines().count("Flatpak payload refused by fixture") == 2,
                    "Missing HTTP transfer or refusal evidence.")
+    staged = re.findall(r"(?m)^Flatpak staged (\d+) bytes before override refusal$", evidence)
+    native.require(len(staged) == 1 and int(staged[0]) >= 384 * 1024,
+                   "Missing staged download and override refusal evidence.")
     live = re.findall(r"(?m)^live progress: event (\d+), operation (\d+), bytes (\d+)$", evidence)
     native.require(len(live) == len(TRANSFERS) and all(int(seq) > 0 for seq, _, _ in live)
-                   and [int(op) for _, op, _ in live] == [2, 1, 1, 2, 1]
-                   and all(int(live[index][2]) > 0 for index in (0, 2, 4)),
+                   and [int(op) for _, op, _ in live] == [2, 1, 1, 1, 2, 1]
+                   and all(int(live[index][2]) > 0 for index in (0, 2, 3, 5)),
                    "The reconnected client did not observe live progress.")
     return {
         "phases": list(PHASES),
@@ -88,6 +91,8 @@ def parse_result(result: subprocess.CompletedProcess) -> dict:
         "reported_transferred_bytes": [int(n) for _, n, _ in counts],
         "served_payload_bytes": payloads,
         "refused_payloads": 2,
+        "stopped_update": {"during_download": "app_override", "staged_payload_bytes": int(staged[0]),
+                           "deployed": False, "verified_after_restoring_override": "unchanged"},
         "partial_install": {"runtime_present": True, "app_present": False,
                             "blocked_after_restart": True, "inspection_after_restart": "matched"},
         "repair": {"consent_after_restart": "required", "applied": ["app"],

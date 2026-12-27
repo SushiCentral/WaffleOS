@@ -30,6 +30,9 @@ enum Response {
     // Empty struct variants enforce deny_unknown_fields for tagged messages.
     Refused {},
     TransferFailed {},
+    StagedDrift {
+        payload_bytes: u64,
+    },
     Observed {
         items: Vec<Observation>,
     },
@@ -219,6 +222,10 @@ impl UserFlatpak {
                 }
                 Ok(Response::Changed { plan }) => ApplyOutcome::Changed(plan),
                 Ok(Response::Refused {}) => ApplyOutcome::Refused(fault()),
+                Ok(Response::StagedDrift { payload_bytes }) if payload_bytes >= 384 * 1024 => {
+                    println!("Flatpak staged {payload_bytes} bytes before override refusal");
+                    ApplyOutcome::Uncertain(fault())
+                }
                 Ok(Response::TransferFailed {}) => {
                     println!("Flatpak payload refused by fixture");
                     ApplyOutcome::Uncertain(fault())

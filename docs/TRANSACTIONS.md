@@ -242,6 +242,23 @@ racing the final check and deployment could still interfere. Resolution may
 populate internal Flatpak caches. The test checks deployed refs and trust
 configuration. Cache contents can differ between reads.
 
+For a single-app update the adapter uses libflatpak's
+[download-only and local-only options](https://api.pygobject.gnome.org/Flatpak-1.0/class-Transaction.html).
+It first downloads without deploying. It then opens a fresh installation,
+rechecks trust, overrides and installed refs and resolves the exact approved
+commit from the cache with further pulls disabled. The operation, previous
+commit, origin and permissions must still match. Only a cached size falling
+to zero is allowed to differ. A second check runs at the final ready signal.
+A late external edit can still race the last check. Installs and removals
+use their existing single transaction and verification paths.
+
+The test changes the app's Wayland override via an independent Flatpak CLI
+halfway through serving an update object. The worker must stop before
+deployment, retain the block on other requests and refuse reconciliation.
+After the fixture archives its own override, a fresh inventory must show
+the original app and runtime. Reconciliation records an unchanged result.
+Cache contents may have changed.
+
 The test updates the signed repository between review and execution. The
 replacement requests network access, read-only Downloads access and the
 ability to talk to the session notification service. It drops IPC sharing
