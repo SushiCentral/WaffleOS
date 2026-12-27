@@ -20,21 +20,52 @@ import validate_arch
 ROOT = Path(__file__).resolve().parents[1]
 
 
+PROGRAMS = {"usr/bin/" + name for name in ("waffled", "waffle-client", "waffle-upgrade-preview")}
+LICENSE_BASE = "usr/share/licenses/waffle-foundation"
+THIRD_PARTY = LICENSE_BASE + "/third-party/"
+PACKAGE_FILES = {
+    ".BUILDINFO", ".PKGINFO", ".MTREE", *PROGRAMS,
+    "usr/lib/systemd/user/waffled.service", LICENSE_BASE + "/LICENSE", LICENSE_BASE + "/NOTICE",
+    "usr/share/doc/waffle-foundation/README.md", "usr/share/doc/waffle-foundation/SECURITY.md",
+    "usr/share/doc/waffle-foundation/waffled.toml.example",
+}
+
+
+def checked_member(member: tarfile.TarInfo, seen: set[str]) -> str:
+    """Reject additional entry points and ambiguous paths before extraction."""
+    name = member.name.removeprefix("./")
+    if member.isdir():
+        name = name.removesuffix("/")
+    part = PurePosixPath(name)
+    validate_arch.require(name not in {"", "."} and part.as_posix() == name and ".." not in part.parts
+                          and not part.is_absolute() and "\\" not in name and ":" not in name
+                          and name not in seen, "Unsafe or duplicate package path.")
+    validate_arch.require(member.isdir() or member.isfile(), "Unsupported archive member.")
+    validate_arch.require(member.uid == member.gid == 0, "Package ownership is not root:root.")
+    mode = 0o755 if member.isdir() or name in PROGRAMS else 0o644
+    validate_arch.require(member.mode == mode, "Unexpected package mode.")
+    if member.isdir():
+        validate_arch.require(any(f.startswith(name + "/") for f in PACKAGE_FILES | {THIRD_PARTY})
+                              or name.startswith(THIRD_PARTY), "Unexpected package directory.")
+    else:
+        validate_arch.require(name in PACKAGE_FILES or name.startswith(THIRD_PARTY),
+                              "Unlisted package file.")
+    seen.add(name)
+    return name
+
+
 def inspect_package(archive: Path, stage: Path) -> dict:
     """Read a package as data; extract only checked regular files into an empty stage."""
+    validate_arch.require(stage.is_dir() and stage.resolve() == stage and not any(stage.iterdir()),
+                          "Package inspection requires an empty canonical stage.")
     # bsdtar from Arch's base-devel handles zstd; Python reads the resulting plain tar.
     converted = stage.parent / "inspection.tar"
     subprocess.run(["bsdtar", "-cf", str(converted), "@" + str(archive)], check=True, timeout=30)
     members = []
+    seen: set[str] = set()
     with tarfile.open(converted) as tar:
         for member in tar.getmembers():
-            name = member.name.removeprefix("./").rstrip("/")
-            parts = PurePosixPath(name).parts
-            validate_arch.require(bool(name) and not member.name.startswith("/") and ".." not in parts, "Package contains an unsafe path.")
-            validate_arch.require(member.isdir() or member.isfile(), "Package contains a link, device or unsupported archive member.")
-            validate_arch.require(not member.mode & 0o7000, "Package contains privileged mode bits.")
-            validate_arch.require(member.uid == 0 and member.gid == 0, "Package ownership is not root:root.")
-            validate_arch.require(name.startswith("usr/") or name in {"usr", ".PKGINFO", ".BUILDINFO", ".MTREE"}, "Package contains unexpected top-level content.")
+            name = checked_member(member, seen)
             target = stage / name
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -47,9 +78,14 @@ def inspect_package(archive: Path, stage: Path) -> dict:
                 output.write(source.read())
             target.chmod(member.mode)
             members.append(name)
-    required = {"usr/bin/waffled", "usr/bin/waffle-client", "usr/bin/waffle-upgrade-preview", "usr/lib/systemd/user/waffled.service", "usr/share/licenses/waffle-foundation/LICENSE", "usr/share/licenses/waffle-foundation/NOTICE", "usr/share/licenses/waffle-foundation/third-party/inventory.json"}
-    validate_arch.require(required.issubset(members), "Package is missing required binaries, user unit or licenses.")
-    validate_arch.require(not any("systemd/system/" in name or name.endswith(".install") or ".wants/" in name for name in members), "Package unexpectedly changes system services or enablement.")
+    notices = stage / THIRD_PARTY
+    inventory = arch_package.read_inventory(notices)
+    licensed = arch_package.verified_notices(notices, inventory)
+    validate_arch.require(set(members) == PACKAGE_FILES | {THIRD_PARTY + name for name in licensed},
+                          "Package file set differs from the reviewed manifest.")
+    unit = stage / "usr/lib/systemd/user/waffled.service"
+    validate_arch.require(unit.read_bytes() == (ROOT / "packaging/systemd/waffled.service").read_bytes(),
+                          "Packaged user unit differs from the reviewed source.")
     for name in ("waffled", "waffle-client", "waffle-upgrade-preview"):
         binary = stage / "usr/bin" / name
         validate_arch.require(stat.S_IMODE(binary.stat().st_mode) == 0o755, "Packaged executable permissions are wrong.")
@@ -58,20 +94,12 @@ def inspect_package(archive: Path, stage: Path) -> dict:
             validate_arch.require(result.stdout.strip() == f"{name} {arch_package.version()}", "Packaged binary version is wrong.")
         libraries = subprocess.run(["ldd", str(binary)], check=True, capture_output=True, text=True, timeout=10)
         validate_arch.require("not found" not in libraries.stdout, "A packaged binary has unresolved system libraries.")
-    inventory = json.loads((stage / "usr/share/licenses/waffle-foundation/third-party/inventory.json").read_text())
-    notices = stage / "usr/share/licenses/waffle-foundation/third-party"
     selected = {"Apache-2.0"}
     selected.update(inventory["rust_standard_library"]["selected_licenses"])
     for package in inventory["packages"]:
         selected.update(package["selected_licenses"])
     declared = {line.removeprefix("license = ") for line in (stage / ".PKGINFO").read_text().splitlines() if line.startswith("license = ")}
     validate_arch.require(selected == declared, "Package SPDX metadata differs from the selected dependency licenses.")
-    for package in inventory["packages"]:
-        for record in package["files"]:
-            validate_arch.require(hashlib.sha256((notices / record["path"]).read_bytes()).hexdigest() == record["sha256"], "A packaged dependency notice failed its hash check.")
-    for record in inventory["rust_standard_library"]["files"]:
-        validate_arch.require(hashlib.sha256((notices / record["path"]).read_bytes()).hexdigest() == record["sha256"], "A packaged Rust standard-library notice failed its hash check.")
-    unit = stage / "usr/lib/systemd/user/waffled.service"
     directives = unit.read_text(encoding="utf-8").splitlines()
     validate_arch.require(all(directives.count(setting) == 1 for setting in (
         "Delegate=yes", "Environment=WAFFLE_DELEGATE_READS=1", "KillMode=control-group",
@@ -108,7 +136,7 @@ def inspect_package(archive: Path, stage: Path) -> dict:
                 validate_arch.require(not path.exists(), "Staged daemon did not remove its socket.")
             finally:
                 validate_arch.cleanup_daemon(process)
-    return {"files": len(members), "license_packages": len(inventory["packages"]), "packaged_binaries_native_read": "passed", "packaged_installed_inventory": "passed", "packaged_updates": "passed", "packaged_upgrade_preview": "passed", "offline_user_unit_verify": "passed", "global_install": "not performed", "systemd_start": "not tested"}
+    return {"files": len(members), "exact_manifest": "passed", "license_packages": len(inventory["packages"]), "packaged_binaries_native_read": "passed", "packaged_installed_inventory": "passed", "packaged_updates": "passed", "packaged_upgrade_preview": "passed", "offline_user_unit_verify": "passed", "global_install": "not performed", "systemd_start": "not tested"}
 
 
 def main() -> int:

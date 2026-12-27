@@ -12,7 +12,7 @@ import gzip
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -113,6 +113,42 @@ def notice_files(directory: Path) -> list[Path]:
     return sorted(set(files))
 
 
+def verified_notices(directory: Path, inventory: dict) -> dict[str, Path]:
+    """Bind every distributed dependency notice to a canonical inventory entry."""
+    require(directory.is_dir() and directory.resolve() == directory, "Unsafe notices directory.")
+    entries = {}
+    for group in [*inventory["packages"], inventory["rust_standard_library"]]:
+        for record in group["files"]:
+            relative = record["path"]
+            require(isinstance(relative, str) and relative and "\\" not in relative
+                    and ":" not in relative and not relative.startswith("/")
+                    and relative == PurePosixPath(relative).as_posix()
+                    and ".." not in PurePosixPath(relative).parts and relative not in entries
+                    and relative not in {"README.txt", "inventory.json"}, "Unsafe or duplicate notice path.")
+            path = directory / relative
+            require(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1,
+                    "A notice has an unsafe path.")
+            require(hashlib.sha256(path.read_bytes()).hexdigest() == record["sha256"],
+                    "A dependency notice failed verification.")
+            entries[relative] = path
+    for name in ("README.txt", "inventory.json"):
+        path = directory / name
+        require(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1,
+                "Required inventory metadata is missing or unsafe.")
+        entries[name] = path
+    expected = {p for f in entries.values() for p in f.parents if p != directory and p.is_relative_to(directory)}
+    require(set(directory.rglob("*")) == set(entries.values()) | expected,
+            "Unlisted content in dependency notices.")
+    return entries
+
+
+def read_inventory(directory: Path) -> dict:
+    path = directory / "inventory.json"
+    require(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1,
+            "Missing or unsafe license inventory.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def licenses() -> Path:
     """Collect upstream license texts/notices from the resolved Linux Cargo graph."""
     result = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET], cwd=ROOT, check=True, stdout=subprocess.PIPE, timeout=180)
@@ -123,18 +159,9 @@ def licenses() -> Path:
     metadata_digest = hashlib.sha256(result.stdout + rust_version.encode()).hexdigest()
     destination = LICENSE_DIRECTORY / metadata_digest
     if destination.exists():
-        require((destination / "inventory.json").is_file(), "An incomplete license inventory exists; select a fresh build directory.")
-        inventory = json.loads((destination / "inventory.json").read_text(encoding="utf-8"))
+        inventory = read_inventory(destination)
         require([(p["name"], p["version"], p["license"]) for p in inventory["packages"]] == [(p["name"], p["version"], p["license"]) for p in packages], "Cached dependency inventory does not match the graph.")
-        for package in inventory["packages"]:
-            for record in package["files"]:
-                path = destination / record["path"]
-                require(path.resolve().is_relative_to(destination.resolve()) and path.is_file() and not path.is_symlink(), "Cached notice has an unsafe path.")
-                require(hashlib.sha256(path.read_bytes()).hexdigest() == record["sha256"], "A cached dependency notice failed verification.")
-        for record in inventory["rust_standard_library"]["files"]:
-            path = destination / record["path"]
-            require(path.resolve().is_relative_to(destination.resolve()) and path.is_file() and not path.is_symlink(), "Cached Rust notice has an unsafe path.")
-            require(hashlib.sha256(path.read_bytes()).hexdigest() == record["sha256"], "A cached Rust notice failed verification.")
+        verified_notices(destination, inventory)
         return destination
     destination.mkdir(parents=True, exist_ok=False)
     inventory = []
@@ -197,9 +224,8 @@ def stage(destdir: Path, notices: Path | None = None) -> dict:
         (ROOT / "packaging/USAGE.md", "usr/share/doc/waffle-foundation/README.md", 0o644),
         (ROOT / "docs/SECURITY.md", "usr/share/doc/waffle-foundation/SECURITY.md", 0o644),
     ])
-    for path in notices.rglob("*"):
-        if path.is_file():
-            files.append((path, "usr/share/licenses/waffle-foundation/third-party/" + path.relative_to(notices).as_posix(), 0o644))
+    for name, path in verified_notices(notices, read_inventory(notices)).items():
+        files.append((path, "usr/share/licenses/waffle-foundation/third-party/" + name, 0o644))
     manifest = []
     for source, relative, mode in files:
         require(source.is_file() and not source.is_symlink(), "A staging source is missing or a symlink.")

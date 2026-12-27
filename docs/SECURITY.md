@@ -134,7 +134,13 @@ writable service is installed by Waffle Foundation.
 
 The local recipe installs only into makepkg's temporary package root. It never
 requests sudo, alters the host package database or enables a service. The package
-contains a user unit, with no root unit, install hooks, presets or wants-links.
+contains only the ordinary user unit, three reviewed executables, documentation
+and licenses alongside pacman metadata. Archive inspection rejects extra paths,
+links, unexpected ownership or modes, and any change to the reviewed unit.
+Dependency notices must match the packaged inventory. In particular the test
+polkit policy, D-Bus service and write-capable CLI cannot be staged as
+additional programs or system configuration. This checks the local build layout
+and integrity of its notices. It does not establish publisher identity.
 The daemon retains runtime-directory validation and inode-checked cleanup.
 No-new-privileges and process restrictions are requested by the unit; no claim
 is made that static verification establishes their runtime enforcement.
