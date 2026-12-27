@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "phases": [
+      "full-review-required",
+      "client-reconnected",
+      "signed-install",
+      "permission-changes-reviewed",
+      "permission-override-refused",
+      "global-override-refused",
+      "failed-download",
+      "reapproved-update",
+      "update-stopped-before-deployment",
+      "verified-removal",
+      "reconciled-journal",
+      "external-runtime-change",
+      "failed-install-no-deployment",
+      "interrupted-after-runtime",
+      "partial-inventory-verified",
+      "partial-install-quarantined",
+      "remote-change-refused",
+      "repair-requires-consent",
+      "missing-app-repaired",
+      "original-install-reconciled"
+    ],
+    "live_progress": [
+      {
+        "transfer": "install",
+        "event": 13,
+        "operation": 2,
+        "bytes": 396803
+      },
+      {
+        "transfer": "failed_update",
+        "event": 6,
+        "operation": 1,
+        "bytes": 2348
+      },
+      {
+        "transfer": "updated",
+        "event": 4,
+        "operation": 1,
+        "bytes": 394036
+      },
+      {
+        "transfer": "stopped_update",
+        "event": 7,
+        "operation": 1,
+        "bytes": 395170
+      },
+      {
+        "transfer": "failed_install",
+        "event": 11,
+        "operation": 2,
+        "bytes": 4002
+      },
+      {
+        "transfer": "partial_install",
+        "event": 5,
+        "operation": 2,
+        "bytes": 394632
+      },
+      {
+        "transfer": "repair",
+        "event": 2,
+        "operation": 1,
+        "bytes": 597
+      }
+    ],
+    "scope": "user",
+    "signature_verification": "enabled",
+    "operation_counts": [
+      2,
+      1,
+      1,
+      1
+    ],
+    "reported_transferred_bytes": [
+      396803,
+      394036,
+      0,
+      597
+    ],
+    "served_payload_bytes": [
+      393780,
+      393439,
+      0,
+      0
+    ],
+    "refused_payloads": 2,
+    "stopped_update": {
+      "during_download": "app_override",
+      "staged_payload_bytes": 393449,
+      "deployed": false,
+      "verified_after_restoring_override": "unchanged"
+    },
+    "failed_install": {
+      "deployed_refs": 0,
+      "verified_unchanged": true,
+      "new_consent": true
+    },
+    "partial_install": {
+      "runtime_present": true,
+      "app_present": false,
+      "interrupted_after_runtime": true,
+      "blocked_after_restart": true,
+      "inspection_after_restart": "matched"
+    },
+    "repair": {
+      "consent_after_restart": "required",
+      "applied": [
+        "app"
+      ],
+      "runtime": "unchanged",
+      "original_after_restart": "reconciled_applied"
+    },
+    "peer_checks": {
+      "other_user": "filesystem_denied",
+      "root": "connection_closed_before_request"
+    }
+  },
+  "flatpak": "Flatpak 1.18.4",
+  "guest_memory_mib": 640,
+  "translation_cache_mib": 128,
+  "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+  "source_note": "Source tree 65fb3eddf1e207e6405f787afd5d67293cc2cb15. Same source and test scripts as dd479ee. Offline 640 MiB systemd guest with a 128 MiB translation cache. All 20 phases and seven progress samples passed. Cross-user and root probes were refused."
+}

@@ -64,6 +64,13 @@ the worker exited after deploying the runtime. The service detected that
 partial state after restart and required a separate review to install the
 cached app. The original record required its own verification.
 
+The [640 MiB systemd guest](validation/flatpak-staged-install-vm-2026-12-27.json)
+confirmed all 20 stages and seven progress samples. It also checked
+filesystem denial for the second user and rejection of a root connection
+before any request. A previous run refused a repair during revalidation.
+The new implementation gives the inventory check and resolver separate
+30-second limits and keeps the original blocked if either read stalls.
+
 Three API 2 checks cover `waffle-client updates flatpak`. With
 [no remote](validation/arch-app-updates-2026-12-27.json), the client received
 `backend_unavailable`. With a [signed user catalog and no app installed](validation/flatpak-empty-updates-2026-12-27.json)
