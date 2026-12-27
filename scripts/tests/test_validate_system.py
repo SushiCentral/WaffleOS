@@ -109,6 +109,13 @@ class SystemRunnerSafetyTests(unittest.TestCase):
             "cache_refusals_before_commit": ["PGPSIG", "CSIZE", "ISIZE", "ARCH", "missing-archive"],
             "dependency_install": {**common, "runtime": "waffle-runtime-legacy", "removed": None, "reviewed_rows": 4},
             "dependency_failures": ["signed-metadata-disagreement", "unsatisfied-requirement"],
+            "isolated_failures": {
+                "no-space": {"available_blocks": 0, "exit": 21, "progress_events": 0,
+                             "journal_unchanged": True, "state_unchanged": True},
+                "file-conflict": {"exit": 25, "events": ["commit_started", "recovery_required"],
+                                  "journal": "failed", "database_and_files_preserved": True,
+                                  "retry_blocked": True, "cli_exit": 5},
+            },
             "runtime_replacement": {**common, "runtime": "waffle-runtime-current",
                                     "removed": "waffle-runtime-legacy", "reviewed_rows": 6},
             "live_commit_exclusion": {"existing_owner_alive": True, "same_lock_and_journal": True,
@@ -120,6 +127,9 @@ class SystemRunnerSafetyTests(unittest.TestCase):
             {**good, "signatures": {**good["signatures"], "before_journal_and_progress": 1}},
             {**good, "cache_refusals_before_commit": good["cache_refusals_before_commit"][:-1]},
             {**good, "runtime_replacement": {**good["runtime_replacement"], "removed": None}},
+            {**good, "isolated_failures": {**good["isolated_failures"], "no-space": {}}},
+            {**good, "isolated_failures": {**good["isolated_failures"], "file-conflict": {
+                **good["isolated_failures"]["file-conflict"], "retry_blocked": False}}},
             {**good, "live_commit_exclusion": {**good["live_commit_exclusion"], "competing_progress_events": False}},
         ]
         for evidence in [good, {}, *missing, *invalid]:

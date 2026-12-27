@@ -459,6 +459,13 @@ def check_upgrade_evidence(observations: dict) -> None:
         "dependency_install": {**common, "runtime": "waffle-runtime-legacy",
                                "removed": None, "reviewed_rows": 4},
         "dependency_failures": ["signed-metadata-disagreement", "unsatisfied-requirement"],
+        "isolated_failures": {
+            "no-space": {"available_blocks": 0, "exit": 21, "progress_events": 0,
+                         "journal_unchanged": True, "state_unchanged": True},
+            "file-conflict": {"exit": 25, "events": ["commit_started", "recovery_required"],
+                              "journal": "failed", "database_and_files_preserved": True,
+                              "retry_blocked": True, "cli_exit": 5},
+        },
         "runtime_replacement": {**common, "runtime": "waffle-runtime-current",
                                 "removed": "waffle-runtime-legacy", "reviewed_rows": 6},
         "live_commit_exclusion": {"existing_owner_alive": True, "same_lock_and_journal": True,
@@ -664,7 +671,7 @@ def outer(
     if upgrade_fixture:
         test_scripts.extend(["validate_authorized_upgrade_guest.py", "vm_upgrade_packages.py"])
     if authorized_upgrade:
-        test_scripts.append("validate_upgrade_dependencies.py")
+        test_scripts.extend(["validate_upgrade_dependencies.py", "validate_upgrade_failures.py"])
     if polkit_upgrade:
         import validate_polkit_guest
         validate_polkit_guest.stage(rootfs)

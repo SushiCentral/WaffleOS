@@ -4,7 +4,34 @@
 #error "The cached transaction checks are guest-only"
 #endif
 
+#include <sys/statvfs.h>
+
 #define VM_SIGNATURE_LIMIT (16U * 1024U)
+
+/* All fixture payloads go to one filesystem. Require room for every
+ * addition before writing the journal, without crediting removals. The
+ * independent libalpm check still accounts for actual file layout at commit. */
+static bool vm_payload_space_available(alpm_handle_t *handle)
+{
+	struct statvfs space;
+	if(statvfs(VM_ROOT_PATH, &space) != 0 || space.f_frsize == 0 ||
+		(space.f_flag & ST_RDONLY) != 0) {
+		return false;
+	}
+	uintmax_t remaining = space.f_bavail;
+	for(alpm_list_t *node = alpm_trans_get_add(handle); node != NULL; node = node->next) {
+		off_t size = alpm_pkg_get_isize(node->data);
+		if(size <= 0) {
+			return false;
+		}
+		uintmax_t blocks = 1U + ((uintmax_t)size - 1U) / space.f_frsize;
+		if(blocks > remaining) {
+			return false;
+		}
+		remaining -= blocks;
+	}
+	return true;
+}
 
 static bool vm_signature_matches(const char *path, const char *encoded)
 {

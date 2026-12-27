@@ -153,6 +153,33 @@ struct output_plan {
 	size_t bytes;
 };
 
+/* libalpm returns different detail types for dependency, package and
+ * file conflicts. Release nested allocations using their matching API. */
+static void free_transaction_details(alpm_list_t *details, alpm_errno_t error)
+{
+	for(alpm_list_t *node = details; node != NULL; node = node->next) {
+		if(node->data == NULL) {
+			continue;
+		}
+		switch(error) {
+		case ALPM_ERR_UNSATISFIED_DEPS:
+			alpm_depmissing_free(node->data);
+			break;
+		case ALPM_ERR_CONFLICTING_DEPS:
+			alpm_conflict_free(node->data);
+			break;
+		case ALPM_ERR_FILE_CONFLICTS:
+			alpm_fileconflict_free(node->data);
+			break;
+		default:
+			/* Invalid package filenames and architecture diagnostics. */
+			free(node->data);
+			break;
+		}
+	}
+	alpm_list_free(details);
+}
+
 static void free_string_list(struct string_list *list)
 {
 	for(size_t i = 0; i < list->count; ++i) {
@@ -1696,14 +1723,6 @@ static bool vm_sync_database_sha256(char output[65])
 	return true;
 }
 
-static void free_prepare_details(alpm_list_t *details)
-{
-	if(details != NULL) {
-		alpm_list_free_inner(details, free);
-		alpm_list_free(details);
-	}
-}
-
 static void report_apply_failure(const char *stage, alpm_handle_t *handle)
 {
 	const char *detail = handle == NULL ? NULL : alpm_strerror(alpm_errno(handle));
@@ -1862,7 +1881,7 @@ static int run_apply_approved(bool with_progress)
 	}
 	alpm_list_t *details = NULL;
 	int prepared = alpm_trans_prepare(handle, &details);
-	free_prepare_details(details);
+	free_transaction_details(details, alpm_errno(handle));
 	struct output_plan plan = {0};
 	if(prepared != 0) {
 		report_apply_failure("transaction prepare failed", handle);
@@ -1880,6 +1899,9 @@ static int run_apply_approved(bool with_progress)
 	} else if(!vm_cache_matches_transaction_packages(handle)) {
 		report_apply_failure("verified package cache is unavailable", handle);
 		status = STATUS_UNAVAILABLE;
+	} else if(!vm_payload_space_available(handle)) {
+		report_apply_failure("insufficient or unavailable fixture space", NULL);
+		status = STATUS_UNAVAILABLE;
 	} else {
 		status = STATUS_OK;
 	}
@@ -1896,9 +1918,12 @@ static int run_apply_approved(bool with_progress)
 			vm_progress_emit(&progress, VM_PROGRESS_COMMIT_STARTED);
 		}
 		alpm_list_t *commit_details = NULL;
-		if(alpm_trans_commit(handle, &commit_details) != 0) {
+		int committed = alpm_trans_commit(handle, &commit_details);
+		alpm_errno_t commit_error = alpm_errno(handle);
+		free_transaction_details(commit_details, commit_error);
+		if(committed != 0) {
 			report_apply_failure("transaction commit failed", handle);
-			status = classify_owned_alpm_error(handle);
+			status = STATUS_RECOVERY_REQUIRED;
 			(void)write_journal_state("failed\n");
 		} else if(callbacks.callback_failure) {
 			report_apply_failure("commit callback failed", handle);
@@ -1910,7 +1935,6 @@ static int run_apply_approved(bool with_progress)
 		} else {
 			commit_journal_durable = true;
 		}
-		free_prepare_details(commit_details);
 	}
 	if(alpm_trans_release(handle) != 0 && status == STATUS_OK) {
 		report_apply_failure("transaction release failed after commit", handle);
@@ -1919,6 +1943,11 @@ static int run_apply_approved(bool with_progress)
 	if(alpm_release(handle) != 0 && status == STATUS_OK) {
 		report_apply_failure("alpm handle release failed", NULL);
 		status = STATUS_FAILURE;
+	}
+	/* A caller without a live progress reader must see the same recovery
+	 * requirement after any failure beyond the durable commit boundary. */
+	if(commit_started && (status != STATUS_OK || !commit_journal_durable)) {
+		status = STATUS_RECOVERY_REQUIRED;
 	}
 	if(with_progress && commit_started) {
 		vm_progress_emit(&progress, status == STATUS_OK && commit_journal_durable
@@ -2251,10 +2280,7 @@ int main(int argc, char **argv)
 	}
 	alpm_list_t *details = NULL;
 	int prepared = alpm_trans_prepare(handle, &details);
-	if(details != NULL) {
-		alpm_list_free_inner(details, free);
-		alpm_list_free(details);
-	}
+	free_transaction_details(details, alpm_errno(handle));
 	struct output_plan plan = {0};
 	if(prepared != 0) {
 		status = classify_alpm_error(handle, config.db_path);

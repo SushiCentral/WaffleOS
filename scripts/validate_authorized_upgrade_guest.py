@@ -1073,6 +1073,8 @@ def guest(helper_arg: Path) -> dict:
 
         import validate_upgrade_dependencies as dependencies
         approved_v3 = dependencies.prepare(sys.modules[__name__], helper, "3.0-1", version3)
+        import validate_upgrade_failures as failures
+        observations["isolated_failures"] = failures.rehearse(approved_v3)
         result = apply(helper, approved_v3, user=user)
         require(
             result.returncode == 0 and not result.stdout,
@@ -1268,9 +1270,15 @@ def main() -> int:
         report["error"] = str(error) if isinstance(error, ValidationError) else f"Guest fixture stopped with {type(error).__name__}."
         print(report["error"], file=sys.stderr)
         return 1
+    except Exception as error:
+        report["error"] = f"Unexpected guest fixture failure ({type(error).__name__})."
+        return 1
     finally:
         print(json.dumps(report, separators=(",", ":")), flush=True)
 
 
 if __name__ == "__main__":
+    # Child runners import this file by name. Keep one ValidationError type
+    # so their controlled diagnostics survive the guest report boundary.
+    sys.modules["validate_authorized_upgrade_guest"] = sys.modules[__name__]
     raise SystemExit(main())

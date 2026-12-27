@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "scoped_sudoers_rule": "passed",
+    "transaction_status_nonroot_denied": "passed",
+    "nonroot_apply_denied": "passed",
+    "other_user_sudo_denied": "passed",
+    "other_user_progress_sudo_denied": "passed",
+    "signatures": {
+      "database": "required",
+      "package": "required",
+      "missing_and_mismatched_refused": true,
+      "before_journal_and_progress": true
+    },
+    "cache_refusals_before_commit": [
+      "PGPSIG",
+      "CSIZE",
+      "ISIZE",
+      "ARCH",
+      "missing-archive"
+    ],
+    "same_plan_wrong_digest_rejected": "passed",
+    "same_version_changed_repository_digest_rejected": "passed",
+    "stale_plan_rejected": "passed",
+    "progress_stale_plan_rejected_without_events": "passed",
+    "external_lock_preserved": "passed",
+    "progress_authorized_upgrade": {
+      "from": "1.0-1",
+      "to": "2.0-1",
+      "events": [
+        "commit_started",
+        "applying",
+        "committed"
+      ],
+      "sha256": "85cc7b173fa8e9524cf4e87c0e842c1517edc4ce12e07377c4759b1805759e03"
+    },
+    "vm_cli_stale_replay_after_committed_journal": {
+      "approval_from": "1.0-1",
+      "current_version": "2.0-1",
+      "prior_journal": "committed",
+      "status_fallback": "committed"
+    },
+    "isolated_failures": {
+      "no-space": {
+        "available_blocks": 0,
+        "exit": 21,
+        "progress_events": 0,
+        "journal_unchanged": true,
+        "state_unchanged": true
+      },
+      "file-conflict": {
+        "exit": 25,
+        "events": [
+          "commit_started",
+          "recovery_required"
+        ],
+        "journal": "failed",
+        "database_and_files_preserved": true,
+        "retry_blocked": true,
+        "cli_exit": 5
+      }
+    },
+    "dependency_install": {
+      "runtime": "waffle-runtime-legacy",
+      "verified_packages": 2,
+      "native_database_check": "passed",
+      "missing_cache_refused": true,
+      "partial_review_refused": true,
+      "removed": null,
+      "reviewed_rows": 4
+    },
+    "dependency_failures": [
+      "signed-metadata-disagreement",
+      "unsatisfied-requirement"
+    ],
+    "legacy_authorized_upgrade": {
+      "from": "2.0-1",
+      "to": "3.0-1",
+      "sha256": "7cbfa1dbcc5ecefe2796431a89b979fc1c6d086e2a954051e5ea514cfc982097",
+      "journal": "committed"
+    },
+    "runtime_replacement": {
+      "runtime": "waffle-runtime-current",
+      "verified_packages": 2,
+      "native_database_check": "passed",
+      "missing_cache_refused": true,
+      "partial_review_refused": true,
+      "removed": "waffle-runtime-legacy",
+      "reviewed_rows": 6
+    },
+    "progress_backpressure_did_not_cancel_commit": {
+      "pipe_prefilled_bytes": 65536,
+      "package_version": "4.0-1",
+      "journal": "committed",
+      "lock_released": true
+    },
+    "live_commit_exclusion": {
+      "existing_owner_alive": true,
+      "same_lock_and_journal": true,
+      "competing_request_exit": 25,
+      "competing_progress_events": 0
+    },
+    "progress_interruption_and_recovery_gate": {
+      "events": [
+        "commit_started",
+        "applying"
+      ],
+      "journal": "in-progress",
+      "lock_preserved": true,
+      "retry_exit_code": 25
+    },
+    "partial_journal_status_read_only": "passed",
+    "direct_interruption_fixture_reset": "passed",
+    "vm_cli_confirmed_commit": {
+      "from": "4.0-1",
+      "to": "5.0-1",
+      "sha256": "9862d961c4f53ab80b3921ea87a96f096223bed93ce3bffed0d68ad18ef79764",
+      "journal": "committed"
+    },
+    "vm_cli_interruption_and_recovery": {
+      "events_before_interruption": [
+        "VM upgrade: starting commit.",
+        "VM upgrade: applying packages."
+      ],
+      "helper_pid_interrupted": 1843,
+      "journal": "in-progress",
+      "lock_preserved": true,
+      "status_fallback": "recovery_required",
+      "retry_exit_code": 25
+    }
+  },
+  "guest_memory_mib": 512,
+  "translation_cache_mib": 64,
+  "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+  "source_note": "Source tree 16d2ccb9a7e22718f25234be959be06c48d318ad. Offline 512 MiB QEMU guest. Real no-space and unmanaged-file conflicts ran in private mounts against copies of the signed synthetic fixture. The original root continued through dependency replacement, interruption and recovery checks."
+}

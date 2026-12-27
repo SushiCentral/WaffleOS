@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import vm_upgrade_packages as packages
 import validate_authorized_upgrade_guest as guest
 import validate_upgrade_dependencies as dependency
+import validate_upgrade_failures as failures
 
 
 class SignedFixtureTests(unittest.TestCase):
@@ -77,6 +78,43 @@ class SignedFixtureTests(unittest.TestCase):
             packages.payload_path("/root")
         with self.assertRaises(ValueError):
             packages.expected_plan("3.0-1", "a" * 64, b"")
+
+    def test_failure_cases_refuse_unknown_or_unbounded_inputs_before_mounting(self):
+        with patch.object(guest, "require_guest"), patch.object(guest, "checked_helper") as helper, \
+                patch.object(failures, "mount_shadow") as mount:
+            for case, approval in (("other", b"review"), ("no-space", b""),
+                                   ("file-conflict", b"x" * (guest.MAX_OUTPUT + 1))):
+                with self.subTest(case=case), self.assertRaises(guest.ValidationError):
+                    failures.child(case, approval)
+            helper.assert_not_called()
+            mount.assert_not_called()
+
+    def test_failure_rehearsal_requires_guest_before_access_to_any_directory(self):
+        with patch.object(guest, "require_guest", side_effect=guest.ValidationError("host")), \
+                patch.object(Path, "lstat") as metadata, patch.object(Path, "mkdir") as mkdir, \
+                patch.object(guest, "run") as command, patch.object(guest, "snapshot") as snapshot:
+            for action in (failures.mount_shadow, lambda: failures.rehearse(b"review"),
+                           lambda: failures.child("no-space", b"review")):
+                with self.assertRaisesRegex(guest.ValidationError, "host"):
+                    action()
+            metadata.assert_not_called()
+            mkdir.assert_not_called()
+            command.assert_not_called()
+            snapshot.assert_not_called()
+
+    def test_mount_rehearsal_refuses_unchanged_namespace(self):
+        with patch.object(guest, "require_guest"), \
+                patch.object(Path, "lstat") as metadata, patch.object(Path, "resolve", return_value=failures.SHADOW), \
+                patch.object(failures.os.path, "ismount", return_value=False), patch.object(Path, "iterdir", return_value=[]), \
+                patch.object(failures.os, "stat") as directory, patch.object(failures.os, "CLONE_NEWNS", 1, create=True), \
+                patch.object(failures.os, "unshare", create=True) as unshare, patch.object(guest, "run") as command:
+            metadata.return_value.st_uid = 0
+            metadata.return_value.st_mode = 0o040755
+            directory.return_value.st_ino = 42
+            with self.assertRaisesRegex(guest.ValidationError, "namespace"):
+                failures.mount_shadow()
+            unshare.assert_called_once_with(1)
+            command.assert_not_called()
 
     def test_scope_is_checked_before_reading_or_changing_packages(self):
         with patch.object(guest, "require_guest", side_effect=guest.ValidationError("host")), \
