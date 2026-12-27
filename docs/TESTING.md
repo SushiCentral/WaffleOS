@@ -26,6 +26,10 @@ alive. The upgrade refused incompatible clients, waited for an explicit
 restart and paged through 144 installed packages. Both tests used local
 development archives on an ext4 QEMU disk. Neither tested a release image.
 
+The [delegated cgroup test](validation/backend-cgroup-2026-12-27.json)
+ran under a transient systemd unit as the ordinary test user. Detached
+descendants were removed on completion, timeout, overflow and cancellation.
+
 The [signed upgrade guest](validation/vm-authorized-upgrade-2026-12-27.json)
 uses a disposable signing identity and a separate public keyring. It rejected
 missing and mismatched package and database signatures before the commit
