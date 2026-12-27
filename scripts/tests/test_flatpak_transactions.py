@@ -419,6 +419,42 @@ class BoundaryTests(unittest.TestCase):
 
 
 class ContainerTests(unittest.TestCase):
+    def test_flatpak_executable_accepts_both_cargo_debug_layouts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory).resolve() / "target/debug"
+            name = "flatpak_vm-01abcdef23456789"
+            for parent in ("deps", "build/waffle-transactions/01abcdef23456789/out"):
+                path = target / parent / name
+                path.parent.mkdir(parents=True)
+                with self.assertRaises(vm.native.ValidationError):
+                    container.check_test_executable(path, target)
+                path.write_bytes(b"fixture")
+                path.chmod(0o755)
+                container.check_test_executable(path, target)
+                if os.name == "posix":
+                    path.chmod(0o644)
+                    with self.assertRaises(vm.native.ValidationError):
+                        container.check_test_executable(path, target)
+                    path.unlink()
+                    path.symlink_to(Path(__file__).resolve())
+                    with self.assertRaises(vm.native.ValidationError):
+                        container.check_test_executable(path, target)
+
+    def test_flatpak_executable_rejects_wrong_crate_target_and_build_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory).resolve() / "target/debug"
+            name = "flatpak_vm-01abcdef23456789"
+            for rel in ("../deps/" + name, "deps/other-01abcdef23456789",
+                        "build/other/01abcdef23456789/out/" + name,
+                        "build/waffle-transactions/0000000000000000/out/" + name,
+                        "deps/" + name + ".d"):
+                path = target / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture")
+                path.chmod(0o755)
+                with self.subTest(rel=rel), self.assertRaises(vm.native.ValidationError):
+                    container.check_test_executable(path, target)
+
     def test_updates_require_exact_origin_scope_commit_and_identity(self):
         before, latest = "a" * 64, "b" * 64
         item = {"id": worker.APP[4:], "installed_commit_prefix": before[:12],

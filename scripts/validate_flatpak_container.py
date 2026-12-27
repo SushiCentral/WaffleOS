@@ -128,6 +128,20 @@ def update_candidate() -> dict:
             "exact_comparison": True, "unknown_branch": "refused"}
 
 
+def check_test_executable(executable: Path, target: Path) -> None:
+    """Accept only this integration test in either Cargo debug layout."""
+    native.require(executable.is_absolute() and executable.is_relative_to(target),
+                   "Transaction test executable escaped the Cargo debug directory.")
+    relative = executable.relative_to(target).as_posix()
+    native.require(re.fullmatch(
+        r"deps/flatpak_vm-[0-9a-f]{16}|build/waffle-transactions/([0-9a-f]{16})/out/flatpak_vm-\1",
+        relative,
+    ) is not None, "Unexpected Cargo layout for the Flatpak transaction test.")
+    native.require(executable.is_file() and executable.resolve(strict=True) == executable
+                   and os.access(executable, os.X_OK),
+                   "Missing, linked or non-executable Flatpak transaction test.")
+
+
 def run() -> dict:
     result = vm.command([
         "cargo", "test", "--offline", "--locked", "-p", "waffle-transactions",
@@ -137,9 +151,7 @@ def run() -> dict:
     executable = vm.cargo_test_executable(
         result.stdout, native.ROOT / "crates/waffle-transactions/Cargo.toml",
         target_name="flatpak_vm", target_kind="test")
-    target = native.ROOT / "target/debug/deps"
-    native.require(executable.resolve(strict=True).parent == target.resolve(strict=True),
-                   "Unexpected transaction test executable.")
+    check_test_executable(executable, native.ROOT / "target/debug")
     setup = vm.command(["/usr/bin/python", "-I", str(TOOLS / "flatpak_vm_fixture.py"), "one"],
                        capture_output=True, text=True, timeout=90, ok=False)
     native.require(setup.returncode == 0 and setup.stdout.strip() == "{}",
