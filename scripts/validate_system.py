@@ -746,9 +746,10 @@ def outer(
     )
     if flatpak_reads:
         guest_mode += " --flatpak-reads"
+    service_limit = 1380 if flatpak_transactions else 960 if use_flatpak or upgrade_fixture else 600
     unit_path.write_text("[Unit]\nDescription=Disposable Waffle validation\nWants=systemd-logind.service\nAfter=systemd-logind.service\n[Service]\nType=oneshot\n"
                          f"ExecStart=/usr/bin/python -u /opt/waffle-tests/validate_system.py {guest_mode}\n"
-                         f"TimeoutStartSec={960 if use_flatpak or upgrade_fixture else 600}\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
+                         f"TimeoutStartSec={service_limit}\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
     wants = rootfs / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     if not (wants / unit_path.name).exists():
@@ -792,7 +793,7 @@ def outer(
                           "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"),
                           "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args,
                           "-drive", f"file={disk},format=raw,if=virtio"],
-                         timeout=1200 if use_flatpak or upgrade_fixture else 900,
+                         timeout=service_limit + 300,
                          user=10001, group=10001, extra_groups=[], stdout=log,
                          stderr=subprocess.STDOUT, ok=False)
     serial = (workspace / "serial.log").read_text(errors="replace")

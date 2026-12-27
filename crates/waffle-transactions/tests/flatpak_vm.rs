@@ -407,9 +407,8 @@ async fn signed_flatpak_lifecycle() -> Result<(), Failure> {
     Ok(())
 }
 
-/// An independent Flatpak command removes a now-unused dependency between
-/// approval and execution. A fresh app object then fails *after* the runtime
-/// has been deployed. Neither retry nor restart may erase that partial result.
+/// A transfer failure must leave both deployments untouched. Interrupt a
+/// later deployment after the runtime to exercise actual partial recovery.
 async fn partial_install() -> Result<(), Failure> {
     let read = async |what| fixture(what).await.map_err(|_| Failure::Planning);
     let before = read("four").await?;
@@ -450,9 +449,47 @@ async fn partial_install() -> Result<(), Failure> {
     println!("phase: external-runtime-change");
 
     assert!(read("block").await?.is_empty());
-    let partial = execute(client, &changed).await?;
+    let failed = execute(client, &changed).await?;
+    assert!(matches!(failed.state, State::OutcomeUnknown { .. }));
+    assert!(read("unblock").await?.is_empty());
+    assert_eq!(
+        client
+            .prepare("retry-install", intent(Action::Install))
+            .await,
+        Err(Failure::ReconciliationRequired)
+    );
+    let stopped = client.inspect(failed.id).await?;
+    assert_eq!(stopped.0, failed);
+    assert_eq!(stopped.1.len(), 2);
+    assert!(
+        stopped
+            .1
+            .iter()
+            .all(|item| item.effect == Effect::Unchanged)
+    );
+    assert_eq!(
+        client.reconcile(failed.id).await?.state,
+        State::Reconciled {
+            effect: Effect::Unchanged
+        }
+    );
+    println!("phase: failed-install-no-deployment");
+
+    let reviewed = client
+        .prepare("retry-install", intent(Action::Install))
+        .await?;
+    assert_ne!(reviewed.id, failed.id);
+    assert_eq!(reviewed.state, State::AwaitingReview);
+    assert_eq!(reviewed.plan.changes.len(), 2);
+    assert_eq!(
+        client.execute(reviewed.id, reviewed.revision).await,
+        Err(Failure::InvalidState)
+    );
+    assert!(read("stop-after-runtime").await?.is_empty());
+    let partial = execute(client, &reviewed).await?;
     assert!(matches!(partial.state, State::OutcomeUnknown { .. }));
-    assert_eq!(read("unblock").await?, before);
+    assert_eq!(read("clear-interruption").await?, before);
+    println!("phase: interrupted-after-runtime");
     let snapshot = client.inspect(partial.id).await?;
     assert_eq!(snapshot.0, partial);
     assert_eq!(
@@ -485,7 +522,9 @@ async fn partial_install() -> Result<(), Failure> {
     );
     assert_eq!(client.execute(partial.id, partial.revision).await?, partial);
     assert_eq!(
-        client.prepare("partial", intent(Action::Install)).await?,
+        client
+            .prepare("retry-install", intent(Action::Install))
+            .await?,
         partial
     );
     assert_eq!(

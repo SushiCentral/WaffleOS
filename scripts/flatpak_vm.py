@@ -212,18 +212,24 @@ def compare(plan: dict, trust: str, installed: dict) -> str | None:
     return None
 
 
-def cached_update_matches(review: dict, local: dict) -> bool:
-    """After a verified download only the cached size may fall to zero."""
-    if (len(review["changes"]) != 1 or len(local["changes"]) != 1
-            or review["intent"] != request("update")):
+def cached_plan_matches(review: dict, local: dict) -> bool:
+    """Only the cached size of each freshly downloaded ref may fall to zero."""
+    action = review["intent"]["action"]
+    changes = review["changes"]
+    if (action not in ("install", "update") or review["intent"] != request(action)
+            or len(changes) != len(local["changes"])
+            or [item["reference"] for item in changes] not in (
+                ([APP], [APP, RUNTIME]) if action == "install" else ([APP],))):
         return False
-    shown, resolved = review["changes"][0], local["changes"][0]
-    if shown["reference"] != APP or shown["action"] != "update":
-        return False
-    size = resolved["download_bytes"]
-    if type(size) is not int or size not in (0, shown["download_bytes"]):
-        return False
-    return canonical({**review, "changes": [{**shown, "download_bytes": size}]}) == canonical(local)
+    adjusted = []
+    for shown, resolved in zip(changes, local["changes"], strict=True):
+        size = resolved["download_bytes"]
+        if (shown["action"] != action or shown["remote"] != REMOTE
+                or type(shown["download_bytes"]) is not int or shown["download_bytes"] < 0
+                or type(size) is not int or size not in (0, shown["download_bytes"])):
+            return False
+        adjusted.append({**shown, "download_bytes": size})
+    return canonical({**review, "changes": adjusted}) == canonical(local)
 
 
 class Adapter:
@@ -333,13 +339,14 @@ class Adapter:
         if mode == "verify":
             items = inspect_changes(payload, trust, installed)
             return {"result": "observed", "items": items} if items else {"result": "unknown"}
-        # Narrow only the single-app update. The multi-ref install fixture
-        # deliberately exercises a real partial deployment and its recovery.
-        staged = mode == "apply" and intent["action"] == "update"
+        # Fetch all reviewed refs before deploying any of them. This limits
+        # partial installs on transfer errors. Deployment can still fail.
+        staged = mode == "apply" and intent["action"] in ("install", "update")
         finished = self.transaction(installation, mode, intent, trust, installed, payload,
                                     download_only=staged)
         if staged and self.started:
-            if not finished or self.denied or self.operations != [APP]:
+            expected = [change["reference"] for change in payload["changes"]]
+            if not finished or self.denied or sorted(self.operations) != expected:
                 return {"result": "unknown"}
             try:
                 installation, latest_trust, latest = self.snapshot()
@@ -401,7 +408,7 @@ class Adapter:
                 if mode != "apply":
                     return False
                 if deploy_cached:
-                    require(cached_update_matches(payload, self.plan), "Cached update differs.")
+                    require(cached_plan_matches(payload, self.plan), "Cached transaction differs.")
                 elif canonical(self.plan) != canonical(payload):
                     return False
                 self.started = True
@@ -412,6 +419,10 @@ class Adapter:
         def progress(_tx, op, status):
             ref = op.get_ref()
             self.operations.append(ref)
+            if deploy_cached:
+                # Download counters have already been reported in the first
+                # transaction. Do not restart or duplicate them during deployment.
+                return
 
             def changed(p):
                 current = p.get_bytes_transferred()
@@ -425,6 +436,15 @@ class Adapter:
             changed(status)
             status.connect("changed", changed)
 
+        def stop_after_runtime(_tx, op, _commit, _result):
+            # Test-only crash at a real deployment boundary. The parent must
+            # inspect the installation independently after losing the worker.
+            if op.get_ref() == RUNTIME:
+                os._exit(86)
+
+        if (deploy_cached and intent["action"] == "install" and not installed
+                and (ROOT / "stop-after-runtime").is_file()):
+            tx.connect("operation-done", stop_after_runtime)
         tx.connect("choose-remote-for-ref", choose)
         tx.connect("add-new-remote", deny)
         tx.connect("install-authenticator", deny)

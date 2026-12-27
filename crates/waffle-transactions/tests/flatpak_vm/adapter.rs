@@ -122,7 +122,11 @@ async fn invoke<T: DeserializeOwned>(
     }
     drop(input);
     let reply = read_result(output, progress).await;
-    if !child.wait().await?.success() {
+    let status = child.wait().await?;
+    if !status.success() {
+        if script == WORKER && mode == "apply" && status.code() == Some(86) && reply.is_err() {
+            println!("Flatpak worker interrupted after runtime deployment");
+        }
         return Err(io::ErrorKind::InvalidData.into());
     }
     reply

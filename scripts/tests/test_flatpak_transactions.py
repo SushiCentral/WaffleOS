@@ -65,7 +65,8 @@ class BoundaryTests(unittest.TestCase):
                     patch.object(Path, "lstat", side_effect=[directory, directory, endpoint]), \
                     patch.object(guest.os, "getuid", create=True, return_value=0), \
                     patch.object(guest.os, "geteuid", create=True, return_value=0), \
-                    patch.object(vm, "command", return_value=SimpleNamespace(returncode=code)), \
+                    patch.object(vm, "command", return_value=SimpleNamespace(
+                        returncode=code, stdout=b"", stderr=b"")) as probe, \
                     patch.object(guest.socket, "AF_UNIX", create=True, new=1), \
                     patch.object(guest.socket, "SO_PEERCRED", create=True, new=17), \
                     patch.object(guest.socket, "socket") as socket:
@@ -78,6 +79,9 @@ class BoundaryTests(unittest.TestCase):
                 else:
                     with self.assertRaises(vm.native.ValidationError):
                         guest.check_peers()
+                self.assertEqual(probe.call_args.kwargs["user"], 10002)
+                self.assertEqual(probe.call_args.kwargs["group"], 10002)
+                self.assertEqual(probe.call_args.kwargs["extra_groups"], [])
                 if code:
                     socket.assert_not_called()
                 stream.sendall.assert_not_called()
@@ -231,8 +235,8 @@ class BoundaryTests(unittest.TestCase):
                   "permissions_after": ["Context.shared=network"]}
         plan = {"intent": worker.request("update"), "basis": "c" * 64, "changes": [change]}
         cached = {**plan, "changes": [{**change, "download_bytes": 0}]}
-        self.assertTrue(worker.cached_update_matches(plan, plan))
-        self.assertTrue(worker.cached_update_matches(plan, cached))
+        self.assertTrue(worker.cached_plan_matches(plan, plan))
+        self.assertTrue(worker.cached_plan_matches(plan, cached))
         self.assertEqual(change["download_bytes"], 412000)
         for field, replacement in (("download_bytes", False), ("download_bytes", None),
                                    ("download_bytes", 1), ("download_bytes", -1), ("action", "install"),
@@ -241,10 +245,31 @@ class BoundaryTests(unittest.TestCase):
                                    ("permissions_before", []), ("permissions_after", [])):
             changed = {**cached, "changes": [{**cached["changes"][0], field: replacement}]}
             with self.subTest(field=field, value=replacement):
-                self.assertFalse(worker.cached_update_matches(plan, changed))
+                self.assertFalse(worker.cached_plan_matches(plan, changed))
         for bad in ({"intent": worker.request("install")}, {"basis": "d" * 64},
                     {"changes": []}, {"changes": [change, change]}, {"other": "ignored"}):
-            self.assertFalse(worker.cached_update_matches(plan, {**cached, **bad}))
+            self.assertFalse(worker.cached_plan_matches(plan, {**cached, **bad}))
+
+    def test_cached_install_must_cover_exactly_the_reviewed_refs(self):
+        app = {"action": "install", "reference": worker.APP, "remote": worker.REMOTE,
+               "from_commit": None, "to_commit": "a" * 64, "download_bytes": 512000,
+               "permissions_after": ["Context.shared=network"], "permissions_before": []}
+        runtime = {**app, "reference": worker.RUNTIME, "to_commit": "b" * 64, "download_bytes": 3000,
+                   "permissions_after": []}
+        plan = {"intent": worker.request("install"), "basis": "c" * 64, "changes": [app, runtime]}
+        warm = {**app, "download_bytes": 0}
+        for changes in ([warm, runtime], [warm, {**runtime, "download_bytes": 0}]):
+            self.assertTrue(worker.cached_plan_matches(plan, {**plan, "changes": changes}))
+        for changes in ([warm], [runtime, warm], [warm, warm], [warm, runtime, runtime],
+                        [warm, {**runtime, "to_commit": "d" * 64}],
+                        [warm, {**runtime, "download_bytes": 1}],
+                        [warm, {**runtime, "download_bytes": False}],
+                        [warm, {**runtime, "remote": "new"}],
+                        [{**warm, "permissions_after": []}, runtime]):
+            with self.subTest(changes=changes):
+                self.assertFalse(worker.cached_plan_matches(plan, {**plan, "changes": changes}))
+        repair = {**plan, "changes": [app]}
+        self.assertTrue(worker.cached_plan_matches(repair, {**repair, "changes": [warm]}))
 
     def test_permission_review_distinguishes_types_and_sizes(self):
         self.assertNotEqual(worker.canonical({"download_bytes": 0}),
@@ -307,7 +332,7 @@ class BoundaryTests(unittest.TestCase):
             "signed_flatpak_lifecycle: BEGIN",
             *(f"phase: {name}" for name in guest.PHASES),
             *(f"Flatpak completed {n} operations, reported 0 bytes, served {b} bytes"
-              for n, b in [(2, 400000), (1, 412345), (1, 0), (1, 402468)]),
+              for n, b in [(2, 400000), (1, 412345), (1, 0), (1, 0)]),
             "Flatpak payload refused by fixture",
             "live progress: event 4, operation 2, bytes 390000",
             "live progress: event 2, operation 1, bytes 10",
@@ -316,7 +341,9 @@ class BoundaryTests(unittest.TestCase):
             "Flatpak staged 394000 bytes before override refusal",
             "Flatpak payload refused by fixture",
             "live progress: event 4, operation 2, bytes 1686",
-            "live progress: event 6, operation 1, bytes 395678",
+            "Flatpak worker interrupted after runtime deployment",
+            "live progress: event 6, operation 2, bytes 395678",
+            "live progress: event 1, operation 1, bytes 0",
             "signed_flatpak_lifecycle: PASS",
             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
         ])
@@ -342,7 +369,10 @@ class BoundaryTests(unittest.TestCase):
                      output.replace("phase: missing-app-repaired", ""),
                      output.replace("phase: original-install-reconciled", ""),
                      output.replace("bytes 395678", "bytes 0"),
-                     output.replace("served 402468", "served 0"),
+                     output.replace("served 0 bytes", "served 402468 bytes"),
+                     output.replace("phase: failed-install-no-deployment", ""),
+                     output.replace("phase: interrupted-after-runtime", ""),
+                     output.replace("Flatpak worker interrupted after runtime deployment", ""),
                      output.replace("bytes 391000", "bytes 0"),
                      output.replace("staged 394000", "staged 0"),
                      output.replace("bytes 392000", "bytes 0"),

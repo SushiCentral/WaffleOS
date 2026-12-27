@@ -199,6 +199,12 @@ def main() -> None:
                 available = run("/usr/bin/flatpak", "--user", "remote-ls", "--app", "--updates",
                                 "--columns=ref:full", "--", REMOTE)
             require(available.strip() == APP, "Expected one pending test update.")
+        elif action == "stop-after-runtime":
+            _, _, installed = Adapter().snapshot()
+            require(not installed, "The interruption fixture requires an empty installation.")
+            (ROOT / "stop-after-runtime").touch(mode=0o600, exist_ok=False)
+        elif action == "clear-interruption":
+            (ROOT / "stop-after-runtime").unlink()
         elif action == "block":
             (ROOT / "block-payload").touch(mode=0o600, exist_ok=False)
         elif action == "unblock":

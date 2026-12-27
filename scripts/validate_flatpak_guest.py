@@ -23,9 +23,10 @@ PHASES = ("full-review-required", "client-reconnected", "signed-install",
           "permission-changes-reviewed", "permission-override-refused", "global-override-refused",
           "failed-download", "reapproved-update", "update-stopped-before-deployment",
           "verified-removal", "reconciled-journal", "external-runtime-change",
+          "failed-install-no-deployment", "interrupted-after-runtime",
           "partial-inventory-verified", "partial-install-quarantined", "remote-change-refused",
           "repair-requires-consent", "missing-app-repaired", "original-install-reconciled")
-TRANSFERS = ("install", "failed_update", "updated", "stopped_update", "partial_install", "repair")
+TRANSFERS = ("install", "failed_update", "updated", "stopped_update", "failed_install", "partial_install", "repair")
 
 
 def stage(tests: Path, workspace: Path) -> None:
@@ -68,15 +69,16 @@ def parse_result(result: subprocess.CompletedProcess) -> dict:
     native.require([int(n) for n, _, _ in counts] == [2, 1, 1, 1], "Unexpected operation counts.")
     payloads = [int(n) for _, _, n in counts]
     native.require(payloads[0] >= 384 * 1024 and payloads[1] >= 384 * 1024 and payloads[2] == 0
-                   and payloads[3] >= 384 * 1024
-                   and evidence.splitlines().count("Flatpak payload refused by fixture") == 2,
+                   and payloads[3] < 384 * 1024
+                   and evidence.splitlines().count("Flatpak payload refused by fixture") == 2
+                   and evidence.splitlines().count("Flatpak worker interrupted after runtime deployment") == 1,
                    "Missing HTTP transfer or refusal evidence.")
     staged = re.findall(r"(?m)^Flatpak staged (\d+) bytes before override refusal$", evidence)
     native.require(len(staged) == 1 and int(staged[0]) >= 384 * 1024,
                    "Missing staged download and override refusal evidence.")
     live = re.findall(r"(?m)^live progress: event (\d+), operation (\d+), bytes (\d+)$", evidence)
     native.require(len(live) == len(TRANSFERS) and all(int(seq) > 0 for seq, _, _ in live)
-                   and [int(op) for _, op, _ in live] == [2, 1, 1, 1, 2, 1]
+                   and [int(op) for _, op, _ in live] == [2, 1, 1, 1, 2, 2, 1]
                    and all(int(live[index][2]) > 0 for index in (0, 2, 3, 5)),
                    "The reconnected client did not observe live progress.")
     return {
@@ -93,7 +95,9 @@ def parse_result(result: subprocess.CompletedProcess) -> dict:
         "refused_payloads": 2,
         "stopped_update": {"during_download": "app_override", "staged_payload_bytes": int(staged[0]),
                            "deployed": False, "verified_after_restoring_override": "unchanged"},
+        "failed_install": {"deployed_refs": 0, "verified_unchanged": True, "new_consent": True},
         "partial_install": {"runtime_present": True, "app_present": False,
+                            "interrupted_after_runtime": True,
                             "blocked_after_restart": True, "inspection_after_restart": "matched"},
         "repair": {"consent_after_restart": "required", "applied": ["app"],
                    "runtime": "unchanged", "original_after_restart": "reconciled_applied"},
@@ -105,7 +109,7 @@ SOCKET = Path("/home/waffle/flatpak-http-test/run/transactions-test.sock")
 # is a permission error on connect while running under the second guest UID.
 OTHER_PROBE = """
 import os, socket, sys
-if os.getuid() != 10002 or os.geteuid() != 10002:
+if os.getuid() != 10002 or os.geteuid() != 10002 or os.getgroups() or os.getegid() != 10002:
     sys.exit(2)
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
     stream.settimeout(5)
@@ -126,9 +130,13 @@ def check_peers() -> dict[str, str]:
         info = path.lstat()
         native.require(info.st_uid == 10001 and kind(info.st_mode)
                        and stat.S_IMODE(info.st_mode) == mode, "Unexpected test socket permissions.")
-    result = vm.command(["runuser", "-u", "other", "--", "/usr/bin/python", "-I", "-c",
-                         OTHER_PROBE, str(SOCKET)], timeout=20, ok=False, capture_output=True)
-    native.require(result.returncode == 0, "Second guest user was not denied by the filesystem.")
+    # This probe needs a separate OS identity, not a PAM session. Starting
+    # a second user manager on an emulated, memory-limited guest can stall.
+    result = vm.command(["/usr/bin/python", "-I", "-S", "-c", OTHER_PROBE, str(SOCKET)],
+                        user=10002, group=10002, extra_groups=[], timeout=40,
+                        ok=False, capture_output=True)
+    native.require(result.returncode == 0 and not result.stdout and not result.stderr,
+                   "Second guest user was not denied by the filesystem.")
     # Root can reach the private path in the guest. The server must close the
     # socket on peer credentials alone, before reading a single request byte.
     native.require(os.getuid() == os.geteuid() == 0, "Wrong guest probe identity.")
@@ -144,7 +152,9 @@ def check_peers() -> dict[str, str]:
 
 def lifecycle(command: list[str], *, probe_accounts: bool) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
     """Report allowlisted progress only. Never echo raw diagnostics or secrets."""
-    deadline = time.monotonic() + 820
+    # A 512 MiB TCG guest can take over 13 minutes to execute all 20
+    # phases, including the deliberately interrupted and repaired installs.
+    deadline = time.monotonic() + 1220
     peers = {}
     capture = bytearray()
     announced = set()
@@ -190,7 +200,7 @@ def guest() -> int:
             native.require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == 0
                            and not info.st_mode & 0o022, "The guest fixture file is unsafe.")
         base = ["systemd-run", "--wait", "--pipe", "--quiet", "--uid=waffle", "--collect",
-                "--property=NoNewPrivileges=yes", "--property=RuntimeMaxSec=800",
+                "--property=NoNewPrivileges=yes", "--property=RuntimeMaxSec=1200",
                 "--property=Type=exec", "--property=KillMode=control-group"]
         print("Flatpak guest preparing signed repository", flush=True)
         setup = vm.command([*base, "--unit=waffle-flatpak-setup.service", "/usr/bin/python", "-I",
