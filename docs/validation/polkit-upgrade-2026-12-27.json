@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "observations": {
+    "subject": "system-bus-unique-name",
+    "decisions": [
+      "denied",
+      "cancelled",
+      "allowed"
+    ],
+    "denial_and_cancellation_unchanged": true,
+    "refusals": [
+      "root",
+      "other-user",
+      "same-uid-other-connection",
+      "duplicate",
+      "wrong-signature",
+      "unknown-method",
+      "altered-plan",
+      "signed-repository-change",
+      "cancelled",
+      "replay"
+    ],
+    "disconnect": "discarded",
+    "commits": 1,
+    "package": "waffle-upgrade-fixture",
+    "installed": "2.0-1",
+    "journal": "committed",
+    "interactive_authentication": false
+  },
+  "qemu": "QEMU emulator version 11.1.2\nCopyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers",
+  "source_note": "Tree 244d88e78b2d05cc7f8d3dab872a8e39c52e31ee. Noninteractive polkit with a disposable guest policy. Wrong signature refers to the D-Bus method arguments. The cancellation used a pre-cancelled GCancellable."
+}

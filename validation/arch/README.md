@@ -326,6 +326,25 @@ The runner stages a Rust test executable and boots a disposable guest without
 a network device, shared workspace, or host disks. It saves a JSON result and
 serial log in the evidence directory it prints.
 
+## Polkit upgrade guest
+
+Use the [shared guest image](#shared-guest-image) in a disposable container.
+The runner provisions a separate Arch root with polkit and Python GObject.
+It stages the action, test rule and bus policy only into that root before the
+isolated QEMU boot. Never install these test policies on another machine.
+
+```text
+docker run --init --pids-limit=620 --name waffle-arch-polkit --user 0 --env WAFFLE_DISPOSABLE_SYSTEM_TESTS=1 --memory=2g --cpus=1 waffle-arch-system:local python scripts/validate_system.py --polkit-upgrade
+```
+
+The fixture expects three decisions in order. Another user is denied. A
+pre-cancelled authorization check returns cancellation. The test account
+then reviews and applies one signed synthetic upgrade. A second connection
+from the same account cannot redeem or cancel its review. Changed approvals,
+lost callers, a changed signed repository and malformed calls must leave
+the installation and journal intact. The test reports its observations in
+the printed VM evidence directory. It never asks for a real password.
+
 ## Authorized-upgrade guest
 
 This test boots a network-isolated QEMU guest on a disposable ext4 image. It

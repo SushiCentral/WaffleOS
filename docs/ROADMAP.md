@@ -28,7 +28,7 @@ The detailed sequence, rationale and completion gates are in
   exact plan revision. Changed plans need review and uncertain outcomes
   block further execution. The daemon
   has no writable operation. See [TRANSACTIONS.md](TRANSACTIONS.md).
-- The [0.1.1 to 0.2.0 package upgrade](validation/system-vm-upgrade-2026-12-26.json)
+- The [0.1.1 to 0.2.0 package upgrade](validation/system-vm-upgrade-2026-12-27.json)
   passed in an isolated Arch guest. The old service stayed active until
   restart. Both clients refused incompatible API versions.
 
@@ -42,8 +42,12 @@ The detailed sequence, rationale and completion gates are in
   still needs verification before ordinary requests resume.
   The guest is independent of the production API 2 daemon.
 
+- The [polkit guest](validation/polkit-upgrade-2026-12-27.json) binds a
+  one-time plan review to the sending D-Bus connection and its UNIX user.
+  The test verified denial, early cancellation, signed repository drift,
+  one allowed commit and replay refusal. Interactive prompts remain open.
 - A VM-only authorized-upgrade prototype passed an offline Arch QEMU test.
-  It verifies scoped sudo, stale approvals and changed digests, external
+  It verifies package and database signatures, scoped sudo, stale approvals and changed digests, external
   lock preservation, and recovery refusal after an interrupted commit.
 - The VM helper reports read-only transaction status and recovery guidance.
   The Arch QEMU fixture verifies idle, busy, committed, interrupted and partial
@@ -57,7 +61,7 @@ The detailed sequence, rationale and completion gates are in
   a confirmed commit, stale approval after a previous commit, and recovery
   reporting after the helper is interrupted. An older committed journal entry
   cannot confirm that the current invocation succeeded.
-- The [QEMU cgroup v2 prototype](validation/backend-cgroup-2026-11-30.json)
+- The [QEMU cgroup v2 prototype](validation/backend-cgroup-2026-12-27.json)
   stopped detached backend descendants and removed each command cgroup after
   successful completion, timeout, output overflow and cancellation.
 

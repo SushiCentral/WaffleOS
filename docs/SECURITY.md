@@ -112,6 +112,24 @@ signature for libalpm's own commit checks. Signatures authenticate fixture
 content. They do not provide user authorization. The test exercises
 missing or mismatched signatures before any commit progress is emitted.
 
+## Polkit fixture
+
+The [separate authorization guest](../validation/arch/README.md#polkit-upgrade-guest)
+has one root-owned system bus name and one test action. Prepare returns the
+full plan and a single-use review identifier. Apply takes those two strings.
+Cancel consumes an unused review. The service reads the caller's UID from
+the bus and uses the unique sending connection as the
+[polkit subject](https://polkit.pages.freedesktop.org/polkit/PolkitSystemBusName.html).
+It rechecks the owner and the plan before and after authorization. The signed
+helper validates the plan again under the package lock.
+
+The disposable rule grants a fixed synthetic upgrade to one guest identity.
+The fixture checks early cancellation with a pre-cancelled GLib request.
+It does not test PAM, desktop authentication, cancellation of an in-flight
+commit, concurrent service dispatch or production policy. A deployable
+service needs independent review of those boundaries. No rule, action or
+writable service is installed by Waffle Foundation.
+
 ## Staged development package
 
 The local recipe installs only into makepkg's temporary package root. It never

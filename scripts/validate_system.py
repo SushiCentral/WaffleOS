@@ -537,11 +537,12 @@ def outer(
     upgrade: Path | None = None,
     *,
     authorized_upgrade: bool = False,
+    polkit_upgrade: bool = False,
     backend_cgroup: bool = False,
     flatpak_transactions: bool = False,
 ) -> int:
     require_container()
-    special = sum((authorized_upgrade, backend_cgroup, flatpak_transactions))
+    special = sum((authorized_upgrade, polkit_upgrade, backend_cgroup, flatpak_transactions))
     native.require(special <= 1, "Select only one special VM fixture.")
     if special:
         native.require(archive is None and upgrade is None, "Special fixtures use fixed sources.")
@@ -557,11 +558,13 @@ def outer(
     workspace.mkdir(mode=0o755, parents=True)
     print(f"VM evidence directory: {workspace}", flush=True)
     # The ordinary-user cgroup test uses the same base packages as a package
-    # boot. Only the separate synthetic upgrade needs sudo in the guest.
-    use_upgrade_template = authorized_upgrade
+    # boot. Only the explicit CLI fixture needs sudo. Never stage the guest
+    # polkit policy into the template used for any other boot.
+    upgrade_fixture = authorized_upgrade or polkit_upgrade
     checkpoint = ROOT / ".local" / (
         "prepared-flatpak-vm-root.json" if flatpak_transactions
-        else "prepared-upgrade-vm-root.json" if use_upgrade_template else "prepared-vm-root.json"
+        else "prepared-polkit-vm-root.json" if polkit_upgrade
+        else "prepared-upgrade-vm-root.json" if authorized_upgrade else "prepared-vm-root.json"
     )
     if checkpoint.exists():
         native.require(not checkpoint.is_symlink() and checkpoint.stat().st_uid == 0 and not checkpoint.stat().st_mode & 0o022, "Unsafe prepared-root checkpoint.")
@@ -595,8 +598,10 @@ def outer(
         packages = ["base", "linux", "python"]
         if flatpak_transactions:
             packages.extend(["flatpak", "python-gobject", "gnupg"])
-        if use_upgrade_template:
+        if authorized_upgrade:
             packages.extend(["sudo", "zstd", "gnupg"])
+        if polkit_upgrade:
+            packages.extend(["polkit", "python-gobject", "zstd", "gnupg"])
         command(["pacman", "--config", str(provision_config), "--root", str(rootfs), "--dbpath", str(rootfs / "var/lib/pacman"), "--cachedir", "/var/cache/pacman/pkg", "--gpgdir", "/etc/pacman.d/gnupg", "-Sy", "--noconfirm", *packages], timeout=900)
         command(["chroot", str(rootfs), "systemd-sysusers"])
         (rootfs / "etc/waffle-empty-skel").mkdir()
@@ -606,8 +611,12 @@ def outer(
     tests = rootfs / "opt/waffle-tests"
     tests.mkdir(parents=True, exist_ok=True)
     test_scripts = ["validate_arch.py", "validate_system.py", "probe_peer.py"]
-    if authorized_upgrade:
+    if upgrade_fixture:
         test_scripts.append("validate_authorized_upgrade_guest.py")
+    if polkit_upgrade:
+        import validate_polkit_guest
+        validate_polkit_guest.stage(rootfs)
+        test_scripts.extend(["validate_polkit_guest.py", "polkit_vm_review.py"])
     for name in test_scripts:
         shutil.copyfile(ROOT / "scripts" / name, tests / name)
     if flatpak_transactions:
@@ -625,6 +634,7 @@ def outer(
         ], timeout=900, capture_output=True, text=True, cwd=ROOT)
         stage_guest_executable(cargo_target / "debug/wafflectl", tests / "wafflectl")
 
+    if upgrade_fixture:
         helper = tests / "waffle-vm-upgrade"
         command([
             "/usr/bin/cc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-O2",
@@ -670,13 +680,14 @@ def outer(
     guest_mode = (
         "--guest-flatpak-transactions" if flatpak_transactions
         else "--guest-authorized-upgrade" if authorized_upgrade
+        else "--guest-polkit-upgrade" if polkit_upgrade
         else "--guest-backend-cgroup" if backend_cgroup
         else "--guest --check-upgrade" if upgrade is not None
         else "--guest"
     )
     unit_path.write_text("[Unit]\nDescription=Disposable Waffle validation\nWants=systemd-logind.service\nAfter=systemd-logind.service\n[Service]\nType=oneshot\n"
                          f"ExecStart=/usr/bin/python -u /opt/waffle-tests/validate_system.py {guest_mode}\n"
-                         f"TimeoutStartSec={960 if flatpak_transactions or authorized_upgrade else 600}\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
+                         f"TimeoutStartSec={960 if flatpak_transactions or upgrade_fixture else 600}\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
     wants = rootfs / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     if not (wants / unit_path.name).exists():
@@ -701,14 +712,16 @@ def outer(
     # Drop supplementary groups and IDs before emulation. TCG needs no /dev/kvm,
     # host device, privileged container, bind mount, network or forwarded port.
     kernel_args = "root=/dev/vda rw console=ttyS0 panic=-1 waffle.validation=1 systemd.show_status=1"
-    if authorized_upgrade:
+    if upgrade_fixture:
         kernel_args += " waffle.upgrade-test=1"
+    if polkit_upgrade:
+        kernel_args += " waffle.polkit-test=1"
     if backend_cgroup:
         kernel_args += " waffle.backend-cgroup=1"
     if flatpak_transactions:
         kernel_args += " waffle.flatpak-test=1"
     with (workspace / "serial.log").open("wb") as log:
-        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "1024", "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=1200 if flatpak_transactions or authorized_upgrade else 900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
+        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "1024", "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=1200 if flatpak_transactions or upgrade_fixture else 900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
     serial = (workspace / "serial.log").read_text(errors="replace")
     records = [line.split(MARKER, 1)[1] for line in serial.splitlines() if MARKER in line]
     native.require(result.returncode == 0 and len(records) == 1, "VM did not complete exactly one validation report; inspect serial.log.")
@@ -724,6 +737,8 @@ def main() -> int:
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--guest", action="store_true")
     target.add_argument("--guest-authorized-upgrade", action="store_true", help=argparse.SUPPRESS)
+    target.add_argument("--guest-polkit-upgrade", action="store_true", help=argparse.SUPPRESS)
+    target.add_argument("--polkit-upgrade", action="store_true", help="Test consent and caller identity in an isolated signed-upgrade guest.")
     target.add_argument("--guest-flatpak-transactions", action="store_true", help=argparse.SUPPRESS)
     target.add_argument("--flatpak-transactions", action="store_true", help="Run the signed per-user Flatpak lifecycle in QEMU.")
     target.add_argument("--guest-backend-cgroup", action="store_true", help=argparse.SUPPRESS)
@@ -743,6 +758,12 @@ def main() -> int:
             if args.guest_authorized_upgrade:
                 return authorized_upgrade_guest()
             return outer(None, authorized_upgrade=True)
+        if args.guest_polkit_upgrade or args.polkit_upgrade:
+            native.require(args.upgrade is None, "Polkit tests use fixed guest sources.")
+            if args.guest_polkit_upgrade:
+                import validate_polkit_guest
+                return validate_polkit_guest.guest()
+            return outer(None, polkit_upgrade=True)
         if args.guest_flatpak_transactions or args.flatpak_transactions:
             native.require(args.upgrade is None, "Flatpak tests use fixed guest sources.")
             if args.guest_flatpak_transactions:

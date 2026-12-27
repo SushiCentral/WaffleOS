@@ -37,6 +37,14 @@ journal or progress stream started. It also checked changed approvals, the
 database lock, a stalled reader, interrupted commits and explicit recovery
 status. Only the guest's synthetic repository and package payload were signed.
 
+The [polkit guest](validation/polkit-upgrade-2026-12-27.json) used real
+system bus peers with a test-only rule. An unrelated account was denied,
+a pre-cancelled authorization check returned cancellation and the allowed
+account committed one signed synthetic upgrade. The test also verified
+disconnection, duplicate reviews, same-UID token reuse from another connection,
+malformed calls, plan tampering, a changed signed repository and replay.
+No desktop authentication dialog ran.
+
 ## Signed user Flatpak guest — 26 December 2026
 
 The [guest report](validation/flatpak-transactions-http-2026-12-26.json)
