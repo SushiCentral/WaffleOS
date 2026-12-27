@@ -298,9 +298,12 @@ def verify_delegated_reader() -> dict:
             "same_daemon": True, "direct_launcher": "refused"}
 
 
-def guest(*, check_upgrade: bool = False) -> int:
+def guest(*, check_upgrade: bool = False, flatpak_reads: bool = False) -> int:
     # Refusals must not enter cleanup/report paths that invoke guest tools.
     require_guest()
+    if flatpak_reads:
+        import validate_flatpak_reads
+        validate_flatpak_reads.require_markers()
     report = {"schema_version": 1, "status": "failed", "observations": {}, "limitations": ["Direct-kernel QEMU boot, ext4 test disk: no GRUB, Btrfs recovery, desktop, installer or distribution upgrade validation.", "Local development archive uses normal pacman local-file policy; it is not a signed release repository."]}
     try:
         archive = Path("/opt/waffle-tests/package.pkg.tar.zst")
@@ -422,6 +425,8 @@ def guest(*, check_upgrade: bool = False) -> int:
             observations["app_updates_without_remote"] = check_app_updates_unconfigured()
         else:
             observations["package_upgrade"] = "not tested (no second version supplied)"
+        if flatpak_reads:
+            observations["packaged_flatpak_updates"] = validate_flatpak_reads.run()
         unit("stop", "waffled.service")
         unit("disable", "waffled.service")
         native.require(not path.exists(), "Final stop left the service socket.")
@@ -549,12 +554,16 @@ def outer(
     polkit_upgrade: bool = False,
     backend_cgroup: bool = False,
     flatpak_transactions: bool = False,
+    flatpak_reads: bool = False,
 ) -> int:
     require_container()
     guest_memory = os.environ.get("WAFFLE_TEST_VM_MEMORY_MIB", "1024")
     native.require(guest_memory in {"768", "896", "1024"}, "Unsupported VM memory setting.")
     special = sum((authorized_upgrade, polkit_upgrade, backend_cgroup, flatpak_transactions))
     native.require(special <= 1, "Select only one special VM fixture.")
+    native.require(not flatpak_reads or (archive is not None and not special),
+                   "Flatpak read validation requires a package boot.")
+    use_flatpak = flatpak_transactions or flatpak_reads
     if special:
         native.require(archive is None and upgrade is None, "Special fixtures use fixed sources.")
     else:
@@ -573,7 +582,7 @@ def outer(
     # polkit policy into the template used for any other boot.
     upgrade_fixture = authorized_upgrade or polkit_upgrade
     checkpoint = ROOT / ".local" / (
-        "prepared-flatpak-vm-root.json" if flatpak_transactions
+        "prepared-flatpak-vm-root.json" if use_flatpak
         else "prepared-polkit-vm-root.json" if polkit_upgrade
         else "prepared-upgrade-vm-root.json" if authorized_upgrade else "prepared-vm-root.json"
     )
@@ -607,7 +616,7 @@ def outer(
         command(["pacman-key", "--init"])
         command(["pacman-key", "--populate", "archlinux"])
         packages = ["base", "linux", "python"]
-        if flatpak_transactions:
+        if use_flatpak:
             packages.extend(["flatpak", "python-gobject", "gnupg"])
         if authorized_upgrade:
             packages.extend(["sudo", "zstd", "gnupg"])
@@ -622,6 +631,9 @@ def outer(
     tests = rootfs / "opt/waffle-tests"
     tests.mkdir(parents=True, exist_ok=True)
     test_scripts = ["validate_arch.py", "validate_system.py", "probe_peer.py"]
+    if flatpak_reads:
+        test_scripts.extend(["validate_flatpak_reads.py", "flatpak_vm.py",
+                             "flatpak_vm_fixture.py", "flatpak_vm_http.py"])
     if upgrade_fixture:
         test_scripts.append("validate_authorized_upgrade_guest.py")
     if polkit_upgrade:
@@ -696,9 +708,11 @@ def outer(
         else "--guest --check-upgrade" if upgrade is not None
         else "--guest"
     )
+    if flatpak_reads:
+        guest_mode += " --flatpak-reads"
     unit_path.write_text("[Unit]\nDescription=Disposable Waffle validation\nWants=systemd-logind.service\nAfter=systemd-logind.service\n[Service]\nType=oneshot\n"
                          f"ExecStart=/usr/bin/python -u /opt/waffle-tests/validate_system.py {guest_mode}\n"
-                         f"TimeoutStartSec={960 if flatpak_transactions or upgrade_fixture else 600}\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
+                         f"TimeoutStartSec={960 if use_flatpak or upgrade_fixture else 600}\nStandardOutput=journal+console\nStandardError=journal+console\n[Install]\nWantedBy=multi-user.target\n")
     wants = rootfs / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     if not (wants / unit_path.name).exists():
@@ -729,10 +743,12 @@ def outer(
         kernel_args += " waffle.polkit-test=1"
     if backend_cgroup:
         kernel_args += " waffle.backend-cgroup=1"
-    if flatpak_transactions:
+    if use_flatpak:
         kernel_args += " waffle.flatpak-test=1"
+    if flatpak_reads:
+        kernel_args += " waffle.flatpak-reads=1"
     with (workspace / "serial.log").open("wb") as log:
-        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", guest_memory, "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=1200 if flatpak_transactions or upgrade_fixture else 900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
+        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", guest_memory, "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=1200 if use_flatpak or upgrade_fixture else 900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
     serial = (workspace / "serial.log").read_text(errors="replace")
     records = [line.split(MARKER, 1)[1] for line in serial.splitlines() if MARKER in line]
     native.require(result.returncode == 0 and len(records) == 1, "VM did not complete exactly one validation report; inspect serial.log.")
@@ -757,14 +773,18 @@ def main() -> int:
     target.add_argument("--authorized-upgrade", action="store_true", help="Run the upgrade fixture in an isolated QEMU guest.")
     target.add_argument("--backend-cgroup", action="store_true", help="Run the delegated-backend-cgroup test in an isolated QEMU guest.")
     target.add_argument("--package", type=Path)
+    parser.add_argument("--flatpak-reads", action="store_true",
+                        help="Exercise app updates and user/system separation with a local package.")
     parser.add_argument("--check-upgrade", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--upgrade", type=Path, help="Optional second reviewed local package, for real version-upgrade testing.")
     args = parser.parse_args()
     try:
+        native.require(not args.flatpak_reads or args.guest or args.package is not None,
+                       "--flatpak-reads requires --package.")
         native.require(args.guest or not args.check_upgrade, "--check-upgrade requires the package guest.")
         if args.guest:
             native.require(args.upgrade is None, "Guest package paths are fixed by the outer runner.")
-            return guest(check_upgrade=args.check_upgrade)
+            return guest(check_upgrade=args.check_upgrade, flatpak_reads=args.flatpak_reads)
         if args.guest_authorized_upgrade or args.authorized_upgrade:
             native.require(args.upgrade is None, "Authorized-upgrade fixtures use fixed package sources.")
             if args.guest_authorized_upgrade:
@@ -788,7 +808,8 @@ def main() -> int:
         if args.backend_cgroup:
             native.require(args.upgrade is None, "Backend-cgroup fixtures use fixed test sources.")
             return outer(None, backend_cgroup=True)
-        return outer(args.package.resolve(), args.upgrade.resolve() if args.upgrade else None)
+        return outer(args.package.resolve(), args.upgrade.resolve() if args.upgrade else None,
+                     flatpak_reads=args.flatpak_reads)
     except (native.ValidationError, OSError, ValueError, StopIteration, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         return 1

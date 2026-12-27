@@ -278,6 +278,23 @@ For reproducibility the December validation used the signed Arch archive for
 26 October 2026 with kernel 7.2.11-arch1-1. That snapshot is for reproducing
 the historical fixture only.
 
+## Packaged Flatpak reads
+
+Add `--flatpak-reads` to the preceding `--package` command, with or without
+`--upgrade`. It uses the guest with Flatpak, Python GObject and GnuPG. After
+the fresh installation or explicit upgrade restart, the independent Flatpak
+CLI seeds a signed app and runtime and prepares a pending update in a private
+user installation. The guest has only loopback networking.
+
+The fixture first selects the system scope, where that remote does not
+exist. The packaged service must return an empty inventory and an explicit
+error for the remote. In the user scope, the same package must report the
+installed app and the pending update with both commit prefixes matching
+separate native queries. The runner observes the Flatpak child in the
+service's delegated cgroup and checks its removal and unchanged commits.
+The local setup command runs only with the extra packaged-read kernel marker.
+This check uses a separate repository and guest from the transaction test.
+
 ## Per-user Flatpak transaction guest
 
 Use the [shared guest image](#shared-guest-image) built from the current

@@ -144,6 +144,19 @@ def change_settings(action: str) -> None:
         require(False, "Unknown fixture settings change.")
 
 
+def prepare_read_fixture() -> None:
+    """Seed one app using only the independent CLI and the disposable guest."""
+    require("waffle.flatpak-reads=1" in Path("/proc/cmdline").read_text().split(),
+            "The packaged read fixture requires a separate VM marker.")
+    _, _, installed = Adapter().snapshot()
+    require(not installed, "Refuse to modify an existing installation.")
+    with serve():
+        run("/usr/bin/flatpak", "--user", "install", "--noninteractive", "--no-related",
+            "--", REMOTE, APP)
+    _, _, installed = Adapter().snapshot()
+    require(set(installed) == {APP, RUNTIME}, "Failed to seed the signed user installation.")
+
+
 def main() -> None:
     boundary()
     require(len(sys.argv) == 2, "One fixture action required.")
@@ -169,7 +182,9 @@ def main() -> None:
             change_settings(action)
             print("true")
             return
-        if action == "publish-next-update":
+        if action in ("publish-next-update", "seed-read-update"):
+            if action == "seed-read-update":
+                prepare_read_fixture()
             # A signed newer commit for the real client/daemon read check.
             # Only this setup step is allowed to populate the remote cache.
             publish("during-transfer")

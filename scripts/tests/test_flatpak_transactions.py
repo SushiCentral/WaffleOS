@@ -17,6 +17,8 @@ import flatpak_vm_http as transport
 import validate_flatpak_guest as guest
 import validate_flatpak_container as container
 import validate_system as vm
+import validate_flatpak_reads as readers
+import flatpak_vm_fixture as fixture
 
 
 class BoundaryTests(unittest.TestCase):
@@ -99,6 +101,57 @@ class BoundaryTests(unittest.TestCase):
             with self.assertRaises(vm.native.ValidationError):
                 vm.outer(Path("package.pkg.tar.zst"), flatpak_transactions=True)
             run.assert_not_called()
+
+    def test_packaged_reads_reject_incompatible_modes_before_provisioning(self):
+        with patch.object(vm, "require_container"), patch.object(vm, "command") as run:
+            for mode in ("authorized_upgrade", "polkit_upgrade", "flatpak_transactions", "backend_cgroup"):
+                with self.subTest(mode=mode), self.assertRaises(vm.native.ValidationError):
+                    vm.outer(Path("package.pkg.tar.zst"), flatpak_reads=True, **{mode: True})
+            with self.assertRaises(vm.native.ValidationError):
+                vm.outer(None, flatpak_reads=True)
+            run.assert_not_called()
+
+    def test_packaged_reads_require_guest_and_both_markers_before_any_changes(self):
+        for marker in ("", "waffle.flatpak-test=1", "waffle.flatpak-reads=1"):
+            with self.subTest(marker=marker), patch.object(vm, "require_guest"), \
+                    patch.object(Path, "read_text", return_value=marker), patch.object(vm, "command") as run:
+                with self.assertRaises(vm.native.ValidationError):
+                    vm.guest(flatpak_reads=True)
+                run.assert_not_called()
+        with patch.object(Path, "read_text", return_value="waffle.flatpak-test=1"), \
+                patch.object(fixture, "Adapter") as adapter, patch.object(fixture, "run") as run:
+            with self.assertRaises(worker.Refusal):
+                fixture.prepare_read_fixture()
+            adapter.assert_not_called()
+            run.assert_not_called()
+
+    def test_packaged_reads_refuse_existing_installation(self):
+        with patch.object(Path, "read_text", return_value="waffle.flatpak-reads=1"), \
+                patch.object(fixture, "Adapter") as adapter, patch.object(fixture, "run") as run:
+            adapter.return_value.snapshot.return_value = ("", "", {worker.APP: {}})
+            with self.assertRaises(worker.Refusal):
+                fixture.prepare_read_fixture()
+            run.assert_not_called()
+
+    def test_catalog_isolation_requires_empty_system_inventory_and_explicit_failure(self):
+        empty = {"results": {"total": 0, "packages": [], "failures": []}}
+        error = {"outcome": {"status": "error", "error": {"code": "backend_failure"}}}
+        with patch.object(vm, "user_cli", return_value=empty) as cli, \
+                patch.object(vm, "user_command", return_value=SimpleNamespace(
+                    stdout=json.dumps(error), returncode=1)) as command:
+            readers.check_system_scope()
+            cli.return_value = {"results": {**empty["results"], "packages": [{"scope": "user"}]}}
+            with self.assertRaises(vm.native.ValidationError):
+                readers.check_system_scope()
+            cli.return_value = empty
+            command.return_value.returncode = 0
+            with self.assertRaises(vm.native.ValidationError):
+                readers.check_system_scope()
+            command.return_value.returncode = 1
+            error["outcome"]["error"]["code"] = "backend_timeout"
+            command.return_value.stdout = json.dumps(error)
+            with self.assertRaises(vm.native.ValidationError):
+                readers.check_system_scope()
 
     def test_intent_is_exact_and_user_scoped(self):
         intent = worker.request("install")
@@ -293,16 +346,16 @@ class ContainerTests(unittest.TestCase):
                 "available_commit_prefix": latest[:12]}
         result = {"scope": "user", "remote": worker.REMOTE, "truncated": False, "packages": [item]}
         data = {"type": "flatpak_updates", "results": result}
-        container.verify_update(data, before, latest)
+        readers.verify_update(data, before, latest)
         for invalid in ({"remote": "wrong"}, {"scope": "system"}, {"truncated": True},
                         {"packages": []}, {"packages": [item, item]},
                         {"packages": [{**item, "id": "org.wrong.Test/x86_64/stable"}]},
                         {"packages": [{**item, "installed_commit_prefix": ""}]},
                         {"packages": [{**item, "available_commit_prefix": before[:12]}]}):
             with self.subTest(invalid=invalid), self.assertRaises(vm.native.ValidationError):
-                container.verify_update({**data, "results": {**result, **invalid}}, before, latest)
+                readers.verify_update({**data, "results": {**result, **invalid}}, before, latest)
         with self.assertRaises(vm.native.ValidationError):
-            container.verify_update({**data, "type": "updates"}, before, latest)
+            readers.verify_update({**data, "type": "updates"}, before, latest)
 
     def test_cache_consent_never_enables_transaction_work(self):
         for enabled in ("", "true", "yes", "0", "10"):

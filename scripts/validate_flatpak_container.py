@@ -17,6 +17,7 @@ import sys
 import flatpak_vm as worker
 import validate_arch as native
 import validate_flatpak_guest as guest
+from validate_flatpak_reads import verify_update
 import validate_system as vm
 
 TOOLS = Path("/opt/waffle-tests")
@@ -100,22 +101,6 @@ def update_candidate() -> dict:
                    "Checking updates changed active or available commits.")
     return {"scope": "user", "configured_remote": worker.REMOTE, "packages": 1,
             "server_stopped": True, "matched_full_commits": True, "installed_unchanged": True}
-
-
-def verify_update(data: dict, before: str, latest: str) -> None:
-    native.require(data.get("type") == "flatpak_updates", "Missing Flatpak update response.")
-    results = data["results"]
-    native.require(results.get("remote") == worker.REMOTE and results.get("scope") == "user"
-                   and results.get("truncated") is False and len(results.get("packages", [])) == 1,
-                   "Flatpak update response has the wrong source or count.")
-    item = results["packages"][0]
-    native.require(item.get("id") == worker.APP[4:], "Wrong app update identity.")
-    for key, full in (("installed_commit_prefix", before), ("available_commit_prefix", latest)):
-        prefix = item.get(key)
-        native.require(isinstance(prefix, str) and 12 <= len(prefix) <= 64 and full.startswith(prefix),
-                       "Unexpected Flatpak update commit prefix.")
-    native.require(item["installed_commit_prefix"] != item["available_commit_prefix"],
-                   "Indistinguishable Flatpak update commits.")
 
 
 def run() -> dict:
