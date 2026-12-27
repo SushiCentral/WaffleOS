@@ -749,12 +749,15 @@ def outer(
             "Cargo test executable is outside the private target directory.",
         )
         stage_guest_executable(executable, tests / "waffle-package-engine-tests")
+    package_hash = upgrade_hash = None
     if archive is not None:
+        package_hash = hashlib.sha256(archive.read_bytes()).hexdigest()
         shutil.copyfile(archive, tests / "package.pkg.tar.zst")
-        (tests / "package.sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "\n")
+        (tests / "package.sha256").write_text(package_hash + "\n")
     if upgrade is not None:
+        upgrade_hash = hashlib.sha256(upgrade.read_bytes()).hexdigest()
         shutil.copyfile(upgrade, tests / "upgrade.pkg.tar.zst")
-        (tests / "upgrade.pkg.tar.sha256").write_text(hashlib.sha256(upgrade.read_bytes()).hexdigest() + "\n")
+        (tests / "upgrade.pkg.tar.sha256").write_text(upgrade_hash + "\n")
     unit_path = rootfs / "etc/systemd/system/waffle-validation.service"
     guest_mode = (
         "--guest-flatpak-transactions" if flatpak_transactions
@@ -819,7 +822,13 @@ def outer(
     serial = (workspace / "serial.log").read_text(errors="replace")
     records = [line.split(MARKER, 1)[1] for line in serial.splitlines() if MARKER in line]
     native.require(result.returncode == 0 and len(records) == 1, "VM did not complete exactly one validation report; inspect serial.log.")
-    report = json.loads(records[0])
+    if package_hash is not None:
+        import package_vm_evidence
+        report = package_vm_evidence.parse_report(
+            records[0], package_hash=package_hash, upgrade_hash=upgrade_hash, flatpak_reads=flatpak_reads,
+        )
+    else:
+        report = json.loads(records[0])
     if authorized_upgrade or polkit_upgrade:
         native.require(isinstance(report, dict) and type(report.get("schema_version")) is int
                        and report["schema_version"] == 1 and isinstance(report.get("observations"), dict),
