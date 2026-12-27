@@ -38,6 +38,33 @@ The [follow-up container](validation/flatpak-reviewed-2026-12-27.json)
 covered full-plan approval, omitted-permission refusal, per-ref deltas
 and separate app and global override checks.
 
+The [staged container test](validation/flatpak-staged-container-2026-12-27.json)
+and [768 MiB guest](validation/flatpak-staged-vm-2026-12-27.json) completed
+all 18 phases. A separate Flatpak process wrote an override while the
+fixture server was sending an update. The test service stopped before
+deployment. The installed commit stayed unchanged, and an interrupted
+install could still be repaired and reconciled across service restarts.
+The two runs used the private transaction test service.
+
+Three API 2 checks cover `waffle-client updates flatpak`. With
+[no remote](validation/arch-app-updates-2026-12-27.json), the client received
+`backend_unavailable`. With a [signed user catalog and no app installed](validation/flatpak-empty-updates-2026-12-27.json)
+it received an empty list. With [one pending update](validation/flatpak-update-candidates-2026-12-27.json),
+it returned the right app and two distinct commit prefixes. The validator
+compared each with a full commit obtained from Flatpak, then verified that
+both identities stayed unchanged. Both synthetic servers were stopped for
+the reads. A cold cache may behave differently.
+
+A [new package build](validation/arch-app-package-2026-12-27.json) from
+`8a0668e` passed the manifest, license and native read checks. The
+[installed upgrade test](validation/system-vm-app-upgrade-2026-12-27.json)
+used the same SHA-256 for 0.2.0. After upgrading 0.1.1 and explicitly
+restarting the service, API 2 returned a 100-item page from 250 packages.
+The system installation had no apps and refused the absent remote.
+The user installation had one signed synthetic app with an update. The
+validator observed the Flatpak subprocess inside the delegated cgroup,
+checked cleanup, verified both commit identities and removed the package.
+
 The [signed upgrade guest](validation/vm-authorized-upgrade-2026-12-27.json)
 uses a disposable signing identity and a separate public keyring. It rejected
 missing and mismatched package and database signatures before the commit
