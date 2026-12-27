@@ -48,6 +48,30 @@ static bool vm_signature_matches(const char *path, const char *encoded)
 	return close(fd) == 0 && matches;
 }
 
+/* Match the relation fields the resolver uses. The tiny signed fixture
+ * preserves their ordering. A change demands new validation, even when the
+ * package name, version, signature, digest and sizes still match. */
+static bool vm_same_relations(const alpm_list_t *left, const alpm_list_t *right)
+{
+	size_t count = 0U;
+	while(left != NULL && right != NULL) {
+		if(++count > MAX_VALUES || left->data == NULL || right->data == NULL) {
+			return false;
+		}
+		char *a = alpm_dep_compute_string(left->data);
+		char *b = alpm_dep_compute_string(right->data);
+		bool same = a != NULL && b != NULL && *a != '\0' && strcmp(a, b) == 0;
+		free(a);
+		free(b);
+		if(!same) {
+			return false;
+		}
+		left = left->next;
+		right = right->next;
+	}
+	return left == NULL && right == NULL;
+}
+
 static bool vm_same_package(alpm_pkg_t *local, alpm_pkg_t *package)
 {
 	const char *name = alpm_pkg_get_name(local);
@@ -61,7 +85,11 @@ static bool vm_same_package(alpm_pkg_t *local, alpm_pkg_t *package)
 		strcmp(version, alpm_pkg_get_version(package)) == 0 &&
 		strcmp(arch, alpm_pkg_get_arch(package)) == 0 &&
 		alpm_pkg_get_size(local) > 0 && alpm_pkg_get_size(local) == alpm_pkg_get_size(package) &&
-		alpm_pkg_get_isize(local) > 0 && alpm_pkg_get_isize(local) == alpm_pkg_get_isize(package);
+		alpm_pkg_get_isize(local) > 0 && alpm_pkg_get_isize(local) == alpm_pkg_get_isize(package) &&
+		vm_same_relations(alpm_pkg_get_depends(local), alpm_pkg_get_depends(package)) &&
+		vm_same_relations(alpm_pkg_get_provides(local), alpm_pkg_get_provides(package)) &&
+		vm_same_relations(alpm_pkg_get_replaces(local), alpm_pkg_get_replaces(package)) &&
+		vm_same_relations(alpm_pkg_get_conflicts(local), alpm_pkg_get_conflicts(package));
 }
 
 static bool vm_cache_matches_transaction_packages(alpm_handle_t *handle)

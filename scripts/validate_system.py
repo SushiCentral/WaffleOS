@@ -448,6 +448,30 @@ def guest(*, check_upgrade: bool = False, flatpak_reads: bool = False) -> int:
         subprocess.run(["systemctl", "poweroff"], check=False, timeout=30)
 
 
+def check_upgrade_evidence(observations: dict) -> None:
+    """Reject stale or partial guest output even if a process returns success."""
+    common = {"verified_packages": 2, "native_database_check": "passed",
+              "missing_cache_refused": True, "partial_review_refused": True}
+    required = {
+        "signatures": {"database": "required", "package": "required",
+                       "missing_and_mismatched_refused": True, "before_journal_and_progress": True},
+        "cache_refusals_before_commit": ["PGPSIG", "CSIZE", "ISIZE", "ARCH", "missing-archive"],
+        "dependency_install": {**common, "runtime": "waffle-runtime-legacy",
+                               "removed": None, "reviewed_rows": 4},
+        "dependency_failures": ["signed-metadata-disagreement", "unsatisfied-requirement"],
+        "runtime_replacement": {**common, "runtime": "waffle-runtime-current",
+                                "removed": "waffle-runtime-legacy", "reviewed_rows": 6},
+        "live_commit_exclusion": {"existing_owner_alive": True, "same_lock_and_journal": True,
+                                  "competing_request_exit": 25, "competing_progress_events": 0},
+    }
+    for name, expected in required.items():
+        # Python equality accepts True as 1 and False as 0. This check
+        # requires the exact JSON types for counters and boolean outcomes.
+        native.require(json.dumps(observations.get(name), sort_keys=True)
+                       == json.dumps(expected, sort_keys=True),
+                       f"Missing or invalid {name} evidence.")
+
+
 def authorized_upgrade_guest() -> int:
     require_guest()
     native.require("waffle.upgrade-test=1" in Path("/proc/cmdline").read_text().split(),
@@ -466,13 +490,7 @@ def authorized_upgrade_guest() -> int:
             and isinstance(fixture.get("observations"), dict),
             str(fixture.get("error", "The authorized-upgrade guest fixture failed.")),
         )
-        native.require(fixture["observations"].get("signatures") == {
-            "database": "required", "package": "required", "missing_and_mismatched_refused": True,
-            "before_journal_and_progress": True,
-        }, "Missing authorized upgrade signature evidence.")
-        native.require(fixture["observations"].get("cache_refusals_before_commit")
-                       == ["PGPSIG", "CSIZE", "ISIZE", "ARCH", "missing-archive"],
-                       "Missing signed cache consistency evidence.")
+        check_upgrade_evidence(fixture["observations"])
         report["observations"] = fixture["observations"]
         report["status"] = "passed"
         return 0
@@ -638,7 +656,9 @@ def outer(
         test_scripts.extend(["validate_flatpak_reads.py", "flatpak_vm.py",
                              "flatpak_vm_fixture.py", "flatpak_vm_http.py"])
     if upgrade_fixture:
-        test_scripts.append("validate_authorized_upgrade_guest.py")
+        test_scripts.extend(["validate_authorized_upgrade_guest.py", "vm_upgrade_packages.py"])
+    if authorized_upgrade:
+        test_scripts.append("validate_upgrade_dependencies.py")
     if polkit_upgrade:
         import validate_polkit_guest
         validate_polkit_guest.stage(rootfs)

@@ -93,16 +93,30 @@ class SystemRunnerSafetyTests(unittest.TestCase):
                 validation.authorized_upgrade_guest()
             execute.assert_not_called()
 
-    def test_authorized_upgrade_requires_both_signatures_before_journaling(self):
-        signatures = {"database": "required", "package": "required",
-                      "missing_and_mismatched_refused": True, "before_journal_and_progress": True}
-        cache = ["PGPSIG", "CSIZE", "ISIZE", "ARCH", "missing-archive"]
-        for evidence, expected in [({}, 1), ({"signatures": {}}, 1),
-                                   ({"signatures": {**signatures, "database": "optional"}}, 1),
-                                   ({"signatures": {**signatures, "before_journal_and_progress": False}}, 1),
-                                   ({"signatures": signatures}, 1),
-                                   ({"signatures": signatures, "cache_refusals_before_commit": cache[:-1]}, 1),
-                                   ({"signatures": signatures, "cache_refusals_before_commit": cache}, 0)]:
+    def test_authorized_upgrade_requires_signatures_cache_replacement_and_live_exclusion(self):
+        common = {"verified_packages": 2, "native_database_check": "passed",
+                  "missing_cache_refused": True, "partial_review_refused": True}
+        good = {
+            "signatures": {"database": "required", "package": "required",
+                           "missing_and_mismatched_refused": True, "before_journal_and_progress": True},
+            "cache_refusals_before_commit": ["PGPSIG", "CSIZE", "ISIZE", "ARCH", "missing-archive"],
+            "dependency_install": {**common, "runtime": "waffle-runtime-legacy", "removed": None, "reviewed_rows": 4},
+            "dependency_failures": ["signed-metadata-disagreement", "unsatisfied-requirement"],
+            "runtime_replacement": {**common, "runtime": "waffle-runtime-current",
+                                    "removed": "waffle-runtime-legacy", "reviewed_rows": 6},
+            "live_commit_exclusion": {"existing_owner_alive": True, "same_lock_and_journal": True,
+                                      "competing_request_exit": 25, "competing_progress_events": 0},
+        }
+        missing = [{key: value for key, value in good.items() if key != absent} for absent in good]
+        invalid = [
+            {**good, "signatures": {**good["signatures"], "database": "optional"}},
+            {**good, "signatures": {**good["signatures"], "before_journal_and_progress": 1}},
+            {**good, "cache_refusals_before_commit": good["cache_refusals_before_commit"][:-1]},
+            {**good, "runtime_replacement": {**good["runtime_replacement"], "removed": None}},
+            {**good, "live_commit_exclusion": {**good["live_commit_exclusion"], "competing_progress_events": False}},
+        ]
+        for evidence in [good, {}, *missing, *invalid]:
+            expected = 0 if evidence is good else 1
             result = validation.subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps({"status": "passed", "observations": evidence}), stderr="")
             with self.subTest(evidence=evidence), patch.object(validation, "require_guest"), patch.object(

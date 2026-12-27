@@ -7,11 +7,9 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import selectors
 import shutil
@@ -22,6 +20,9 @@ import sys
 import tarfile
 import tempfile
 import time
+
+import vm_upgrade_packages as packages_vm
+from vm_upgrade_packages import PACKAGE, REPOSITORY
 
 
 BASE = Path("/var/lib/waffle-upgrade-test")
@@ -39,13 +40,11 @@ PAUSE = BASE / "pause-in-commit"
 SUDOERS_DIR = Path("/etc/sudoers.d")
 SUDOERS_RULE = SUDOERS_DIR / "waffle-upgrade-test"
 VM_CLI = Path("/opt/waffle-tests/wafflectl")
-PACKAGE = "waffle-upgrade-fixture"
-REPOSITORY = "waffle-fixture"
-PACKAGE_DIR = "usr/share/waffle-upgrade-test"
-PACKAGE_FILE = ROOT_DIR / PACKAGE_DIR / "payload.txt"
+PACKAGE_FILE = ROOT_DIR / packages_vm.payload_path(PACKAGE)
 MAX_OUTPUT = 1024 * 1024
 STATUS_BUSY = 20
 STATUS_UNAVAILABLE = 21
+STATUS_RESOLUTION = 22
 STATUS_STALE = 24
 STATUS_RECOVERY_REQUIRED = 25
 STATUS_FAILURE = 23
@@ -101,6 +100,7 @@ def require_guest() -> None:
 
 
 def require_fixture_user() -> str:
+    import pwd
     try:
         account = pwd.getpwnam("waffle")
     except KeyError as error:
@@ -110,6 +110,7 @@ def require_fixture_user() -> str:
 
 
 def require_other_user() -> str:
+    import pwd
     try:
         account = pwd.getpwnam("other")
     except KeyError as error:
@@ -133,34 +134,6 @@ def checked_vm_cli() -> Path:
     require(stat.S_ISREG(metadata.st_mode) and not VM_CLI.is_symlink(), "Trusted VM CLI must be a regular file.")
     require(metadata.st_uid == 0 and metadata.st_mode & 0o111 and not metadata.st_mode & 0o022, "Trusted VM CLI ownership or mode is unsafe.")
     return VM_CLI.resolve(strict=True)
-
-
-def package_info(version: str, installed_size: int) -> bytes:
-    return (
-        f"pkgname = {PACKAGE}\n"
-        f"pkgbase = {PACKAGE}\n"
-        f"pkgver = {version}\n"
-        "pkgdesc = Disposable authorized-upgrade fixture\n"
-        "url = https://fixture.invalid\n"
-        "builddate = 1730000000\n"
-        "packager = Waffle validation fixture <fixture@invalid>\n"
-        f"size = {installed_size}\n"
-        "arch = any\n"
-        "license = MIT\n"
-    ).encode("utf-8")
-
-
-def tar_entry(name: str, content: bytes | None, mode: int) -> tarfile.TarInfo:
-    entry = tarfile.TarInfo(name)
-    entry.uid = 0
-    entry.gid = 0
-    entry.uname = "root"
-    entry.gname = "root"
-    entry.mtime = 1730000000
-    entry.mode = mode
-    entry.type = tarfile.DIRTYPE if content is None else tarfile.REGTYPE
-    entry.size = 0 if content is None else len(content)
-    return entry
 
 
 def setup_signer() -> None:
@@ -200,17 +173,11 @@ def sign_bytes(contents: bytes) -> bytes:
     return signature
 
 
-def build_package(version: str, payload: bytes) -> tuple[Path, bytes, str, int]:
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as archive:
-        archive.addfile(tar_entry(".PKGINFO", package_info(version, len(payload)), 0o644), io.BytesIO(package_info(version, len(payload))))
-        archive.addfile(tar_entry("usr", None, 0o755))
-        archive.addfile(tar_entry("usr/share", None, 0o755))
-        archive.addfile(tar_entry("usr/share/waffle-upgrade-test", None, 0o755))
-        archive.addfile(tar_entry(f"{PACKAGE_DIR}/payload.txt", payload, 0o644), io.BytesIO(payload))
-    compressed = run(["/usr/bin/zstd", "-q", "-c"], input_bytes=raw.getvalue())
+def build_package(version: str, payload: bytes, name: str = PACKAGE) -> tuple[Path, bytes, str, int]:
+    raw = packages_vm.package_tar(name, version, payload)
+    compressed = run(["/usr/bin/zstd", "-q", "-c"], input_bytes=raw)
     require(bool(compressed.stdout), "zstd returned an empty package archive.")
-    archive_path = REPO / f"{PACKAGE}-{version}-any.pkg.tar.zst"
+    archive_path = REPO / packages_vm.archive_name(name, version)
     archive_path.write_bytes(compressed.stdout)
     archive_path.chmod(0o644)
     signature = Path(f"{archive_path}.sig")
@@ -221,24 +188,13 @@ def build_package(version: str, payload: bytes) -> tuple[Path, bytes, str, int]:
 
 
 def database_desc(version: str, archive: Path, package_bytes: bytes, digest: str, installed_size: int) -> bytes:
-    fields = [
-        ("FILENAME", archive.name),
-        ("NAME", PACKAGE),
-        ("BASE", PACKAGE),
-        ("VERSION", version),
-        ("DESC", "Disposable authorized-upgrade fixture"),
-        ("CSIZE", str(len(package_bytes))),
-        ("ISIZE", str(installed_size)),
-        ("SHA256SUM", digest),
-        ("PGPSIG", base64.b64encode(Path(f"{archive}.sig").read_bytes()).decode("ascii")),
-        ("URL", "https://fixture.invalid"),
-        ("ARCH", "any"),
-        ("BUILDDATE", "1730000000"),
-        ("PACKAGER", "Waffle validation fixture <fixture@invalid>"),
-        ("LICENSE", "MIT"),
-        ("XDATA", "pkgtype=pkg"),
-    ]
-    return "\n".join("%{}%\n{}\n".format(key, value) for key, value in fields).encode("utf-8") + b"\n"
+    require(archive.name == packages_vm.archive_name(PACKAGE, version), "Expected the fixed fixture archive.")
+    return packages_vm.description(PACKAGE, version, len(package_bytes), digest, installed_size,
+                                   Path(f"{archive}.sig").read_bytes())
+
+
+def runtime_archive(name: str) -> Path:
+    return REPO / packages_vm.archive_name(name, packages_vm.RUNTIME_VERSION)
 
 
 def write_repo_database(version: str, archive: Path, package_bytes: bytes, digest: str, installed_size: int) -> None:
@@ -246,17 +202,16 @@ def write_repo_database(version: str, archive: Path, package_bytes: bytes, diges
     write_signed_metadata(version, contents)
 
 
-def write_signed_metadata(version: str, contents: bytes) -> None:
-    database_bytes = io.BytesIO()
-    with tarfile.open(fileobj=database_bytes, mode="w:gz", format=tarfile.USTAR_FORMAT) as database:
-        entry = tarfile.TarInfo(f"{PACKAGE}-{version}/desc")
-        entry.size = len(contents)
-        entry.mode = 0o644
-        entry.uid = entry.gid = 0
-        entry.uname = entry.gname = "root"
-        entry.mtime = 1730000000
-        database.addfile(entry, io.BytesIO(contents))
-    encoded = database_bytes.getvalue()
+def write_signed_metadata(version: str, contents: bytes, *, include_runtime: bool = True) -> None:
+    runtime = packages_vm.DEPENDENCIES.get(version)
+    runtime_desc = None
+    if runtime and include_runtime:
+        archive = runtime_archive(runtime)
+        payload = archive.read_bytes()
+        runtime_desc = packages_vm.description(
+            runtime, packages_vm.RUNTIME_VERSION, len(payload), hashlib.sha256(payload).hexdigest(),
+            len(packages_vm.RUNTIMES[runtime]), Path(f"{archive}.sig").read_bytes())
+    encoded = packages_vm.database_tar(version, contents, runtime_desc)
     signed = sign_bytes(encoded)
     for directory in (REPO, DBPATH / "sync"):
         target = directory / f"{REPOSITORY}.db"
@@ -309,8 +264,10 @@ def create_fixture() -> dict[str, tuple[Path, bytes, str, int]]:
         "6.0-1": b"CLI interrupted authorized upgrade payload\n",
     }
     packages = {version: build_package(version, payload) for version, payload in payloads.items()}
+    runtimes = [build_package(packages_vm.RUNTIME_VERSION, payload, name)
+                for name, payload in packages_vm.RUNTIMES.items()]
     write_repo_database("2.0-1", *packages["2.0-1"])
-    for archive_path, package_bytes, _digest, _installed_size in packages.values():
+    for archive_path, package_bytes, _digest, _installed_size in (*packages.values(), *runtimes):
         # The VM helper refuses network access; ALPM must use only this trusted cache.
         cached = CACHEDIR / archive_path.name
         cached.write_bytes(package_bytes)
@@ -730,8 +687,25 @@ def process_status(pid: int) -> str | None:
         return None
 
 
+def verify_live_exclusion(helper: Path, approved: bytes, owner: subprocess.Popen) -> None:
+    """Attempt a second authorized request during a real libalpm operation."""
+    require(owner.poll() is None and LOCK.is_file() and JOURNAL.read_bytes() == b"in-progress\n",
+            "The first writer must hold a live commit before testing exclusion.")
+    lock_before, journal_before = LOCK.lstat(), JOURNAL.lstat()
+    before = snapshot((BASE,))
+    assert_transaction_status(helper, expected_status="recovery_required",
+                              expected_journal="in_progress", expected_lock=True)
+    assert_progress_rejected_without_changes(helper, approved, STATUS_RECOVERY_REQUIRED)
+    require(owner.poll() is None and before == snapshot((BASE,))
+            and os.path.samestat(lock_before, LOCK.lstat())
+            and os.path.samestat(journal_before, JOURNAL.lstat()),
+            "A competing writer changed the first writer's state or replaced its lock.")
+
+
 def run_progress_interruption(helper: Path, approved: bytes) -> tuple[int, bytes, bytes]:
-    PAUSE.write_bytes(b"pause\n")
+    require(not os.path.lexists(PAUSE), "Unexpected existing interruption marker.")
+    with PAUSE.open("xb") as marker:
+        marker.write(b"pause\n")
     PAUSE.chmod(0o600)
     process = subprocess.Popen(
         # Start the helper itself so the supervisor can kill the stopped
@@ -758,6 +732,7 @@ def run_progress_interruption(helper: Path, approved: bytes) -> tuple[int, bytes
             require(process.poll() is None, "Apply finished before the fixture pause point.")
             time.sleep(0.02)
         require(stopped, "Helper did not pause at the package-operation event.")
+        verify_live_exclusion(helper, approved, process)
         process.kill()
         stdout, stderr = process.communicate(timeout=15)
         return_code = process.returncode
@@ -1096,9 +1071,8 @@ def guest(helper_arg: Path) -> dict:
             "status_fallback": "committed",
         }
 
-        write_repo_database("3.0-1", *version3)
-        legacy_plan(helper, user, "2.0-1", "3.0-1")
-        approved_v3 = approved_plan(helper, user, "2.0-1", "3.0-1", version3[2])
+        import validate_upgrade_dependencies as dependencies
+        approved_v3 = dependencies.prepare(sys.modules[__name__], helper, "3.0-1", version3)
         result = apply(helper, approved_v3, user=user)
         require(
             result.returncode == 0 and not result.stdout,
@@ -1115,10 +1089,11 @@ def guest(helper_arg: Path) -> dict:
             expected_journal="committed",
             expected_lock=False,
         )
+        observations["dependency_install"] = dependencies.verify(sys.modules[__name__], "3.0-1")
+        observations["dependency_failures"] = ["signed-metadata-disagreement", "unsatisfied-requirement"]
         observations["legacy_authorized_upgrade"] = {"from": "2.0-1", "to": "3.0-1", "sha256": version3[2], "journal": "committed"}
 
-        write_repo_database("4.0-1", *version4)
-        approved_v4 = approved_plan(helper, user, "3.0-1", "4.0-1", version4[2])
+        approved_v4 = dependencies.prepare(sys.modules[__name__], helper, "4.0-1", version4)
         backpressure_status, prefilled, pipe_after_apply, backpressure_stderr = apply_with_prefilled_progress_pipe(
             helper,
             approved_v4,
@@ -1140,6 +1115,7 @@ def guest(helper_arg: Path) -> dict:
             expected_journal="committed",
             expected_lock=False,
         )
+        observations["runtime_replacement"] = dependencies.verify(sys.modules[__name__], "4.0-1")
         observations["progress_backpressure_did_not_cancel_commit"] = {
             "pipe_prefilled_bytes": len(prefilled),
             "package_version": "4.0-1",
@@ -1168,6 +1144,10 @@ def guest(helper_arg: Path) -> dict:
         )
         assert_rejected_without_changes(helper, approved_v5, STATUS_RECOVERY_REQUIRED)
         require(JOURNAL.read_bytes() == b"in-progress\n" and LOCK.is_file(), "Recovery-required retry altered the interrupted transaction markers.")
+        observations["live_commit_exclusion"] = {
+            "existing_owner_alive": True, "same_lock_and_journal": True,
+            "competing_request_exit": STATUS_RECOVERY_REQUIRED, "competing_progress_events": 0,
+        }
         observations["progress_interruption_and_recovery_gate"] = {
             "events": interrupted_events,
             "journal": "in-progress",
