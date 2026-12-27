@@ -9,6 +9,12 @@ See [Testing](../../docs/TESTING.md) for dated results, including the
 
 ## Keeping local runs small
 
+For the QEMU jobs, `WAFFLE_TEST_VM_MEMORY_MIB` accepts `768`, `896`
+or the default `1024`. Pass this variable to the test container before
+starting the runner. This limit controls guest RAM. QEMU, image preparation
+and the compiler also use memory outside the guest. Run one job at a time
+on a laptop and check available RAM before booting another guest.
+
 The portable checks need no Docker images. For local Arch checks, reuse image
 tags when rebuilding and run one suite at a time. The Flatpak image contains
 the ordinary native tools and can also run `python scripts/validate_package.py`.

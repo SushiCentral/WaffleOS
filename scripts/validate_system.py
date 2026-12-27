@@ -542,6 +542,8 @@ def outer(
     flatpak_transactions: bool = False,
 ) -> int:
     require_container()
+    guest_memory = os.environ.get("WAFFLE_TEST_VM_MEMORY_MIB", "1024")
+    native.require(guest_memory in {"768", "896", "1024"}, "Unsupported VM memory setting.")
     special = sum((authorized_upgrade, polkit_upgrade, backend_cgroup, flatpak_transactions))
     native.require(special <= 1, "Select only one special VM fixture.")
     if special:
@@ -721,11 +723,12 @@ def outer(
     if flatpak_transactions:
         kernel_args += " waffle.flatpak-test=1"
     with (workspace / "serial.log").open("wb") as log:
-        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "1024", "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=1200 if flatpak_transactions or upgrade_fixture else 900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
+        result = command(["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", guest_memory, "-smp", "2", "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none", "-kernel", str(workspace / "vmlinuz"), "-initrd", str(workspace / "initramfs.img"), "-append", kernel_args, "-drive", f"file={disk},format=raw,if=virtio"], timeout=1200 if flatpak_transactions or upgrade_fixture else 900, user=10001, group=10001, extra_groups=[], stdout=log, stderr=subprocess.STDOUT, ok=False)
     serial = (workspace / "serial.log").read_text(errors="replace")
     records = [line.split(MARKER, 1)[1] for line in serial.splitlines() if MARKER in line]
     native.require(result.returncode == 0 and len(records) == 1, "VM did not complete exactly one validation report; inspect serial.log.")
     report = json.loads(records[0])
+    report["guest_memory_mib"] = int(guest_memory)
     report["qemu"] = command(["qemu-system-x86_64", "--version"], capture_output=True, text=True).stdout.strip()
     (workspace / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2), flush=True)

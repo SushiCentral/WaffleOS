@@ -15,6 +15,14 @@ spec.loader.exec_module(validation)
 
 
 class SystemRunnerSafetyTests(unittest.TestCase):
+    def test_unknown_memory_setting_refused_before_provisioning(self):
+        for value in ("0", "4096", "768M", "896 ", "1024 -smp 8"):
+            with patch.object(validation, "require_container"), patch.object(validation.Path, "mkdir") as mkdir, \
+                    patch.dict(validation.os.environ, {"WAFFLE_TEST_VM_MEMORY_MIB": value}):
+                with self.assertRaisesRegex(validation.native.ValidationError, "memory"):
+                    validation.outer(None, backend_cgroup=True)
+                mkdir.assert_not_called()
+
     def test_delegation_accepts_only_the_exact_packaged_user_unit(self):
         group = "0::/user.slice/user-10001.slice/user@10001.service/app.slice/waffled.service\n"
         expected = Path("/sys/fs/cgroup/user.slice/user-10001.slice/user@10001.service/app.slice/waffled.service")
