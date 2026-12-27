@@ -12,7 +12,7 @@ import package_vm_evidence as evidence
 
 class InstalledPackageEvidenceTests(unittest.TestCase):
     def setUp(self):
-        fixture = ROOT / "docs/validation/system-vm-paged-inventory-2026-12-27.json"
+        fixture = ROOT / "docs/validation/system-vm-shared-runtime-2026-12-27.json"
         self.report = json.loads(fixture.read_text(encoding="utf-8"))
         self.data = self.report["observations"]
         self.inputs = {
@@ -37,6 +37,17 @@ class InstalledPackageEvidenceTests(unittest.TestCase):
                 "last_page_size": tail, "matched_pacman": True,
             }
             self.assertEqual(self.check(), self.report)
+
+    def test_requires_independent_shared_runtime_evidence(self):
+        reads = self.data["packaged_flatpak_updates"]
+        report = reads.pop("shared_runtime")
+        self.refused()
+        for key, value in (("runtime_scope", "user"), ("app_scope", "system"),
+                           ("user_declarations", True), ("system_declarations", 1),
+                           ("opposite_lookups_refused", 1), ("commits_unchanged", False)):
+            with self.subTest(key=key):
+                reads["shared_runtime"] = {**report, key: value}
+                self.refused()
 
     def test_first_page_alone_is_insufficient(self):
         self.data["upgraded_installed_inventory"] = {"total": 250, "page_size": 100}
@@ -72,7 +83,7 @@ class InstalledPackageEvidenceTests(unittest.TestCase):
         for section, field, value in (
             ("packaged_flatpak_updates", "cross_kind_lookup", "accepted"),
             ("packaged_flatpak_updates", "commits_unchanged", 1),
-            ("packaged_flatpak_updates", "distinct_commits", 8.0),
+            ("packaged_flatpak_updates", "distinct_commits", 10.0),
             ("packaged_flatpak_updates", "mutations_enabled", True),
             ("packaged_flatpak_updates", "cross_scope_lookup", "accepted"),
             ("delegated_reader", "direct_launcher", "allowed"),

@@ -23,6 +23,43 @@ def run(*args: str) -> str:
     return cmd.stdout
 
 
+SHARED_RUNTIME = "runtime/org.example.SharedPlatform/x86_64/1"
+USER_APP = "app/org.example.SharedConsumer/x86_64/stable"
+
+
+def signing_identity(keys: str) -> tuple[str, list[str]]:
+    listing = run("gpg", "--homedir", keys, "--with-colons", "--list-keys")
+    fingerprint, = (row.split(":")[9] for row in listing.splitlines() if row.startswith("fpr:"))
+    return fingerprint, [f"--gpg-sign={fingerprint}", f"--gpg-homedir={keys}"]
+
+
+def export_shared_ref(root: Path, *, system: bool) -> None:
+    """Publish one fixed ref for the packaged VM test, using that installation's key."""
+    require("waffle.flatpak-reads=1" in Path("/proc/cmdline").read_text().split(),
+            "Shared runtime checks require the packaged read guest.")
+    repo = str(root / "repo")
+    _, signing = signing_identity(str(root / "keys"))
+    tree = root / "shared-ref"
+    for folder in ("files/bin", "export"):
+        (tree / folder).mkdir(parents=True)
+    if system:
+        (tree / "usr/bin").mkdir(parents=True)
+        (tree / "usr/bin/fixture").write_text("System runtime only\n")
+        (tree / "metadata").write_text(
+            f"[Runtime]\nname={SHARED_RUNTIME.split('/')[1]}\nruntime={SHARED_RUNTIME[8:]}\n"
+            "sdk=org.example.Sdk/x86_64/1\n")
+        run("flatpak", "build-export", "--runtime", "--arch=x86_64", *signing, repo, str(tree), "1")
+    else:
+        (tree / "metadata").write_text(
+            f"[Application]\nname={USER_APP.split('/')[1]}\nruntime={SHARED_RUNTIME[8:]}\n"
+            "sdk=org.example.Sdk/x86_64/1\ncommand=consumer\n")
+        executable = tree / "files/bin/consumer"
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+        run("flatpak", "build-export", "--arch=x86_64", *signing, repo, str(tree), "stable")
+    run("flatpak", "build-update-repo", *signing, repo)
+
+
 def export_signed(version: str, root: Path) -> None:
     """Create the private repository and signed objects without registering a remote."""
     require(version in ("one", "two", "three", "during-transfer", "four", "read-update"), "Unknown fixture version.")
@@ -32,9 +69,7 @@ def export_signed(version: str, root: Path) -> None:
         (root / "keys").mkdir(mode=0o700)
         run("gpg", "--homedir", keys, "--batch", "--passphrase", "", "--quick-generate-key",
             "Waffle VM fixture <fixture@example.invalid>", "ed25519", "sign", "1d")
-    listing = run("gpg", "--homedir", keys, "--with-colons", "--list-keys")
-    fingerprint, = (row.split(":")[9] for row in listing.splitlines() if row.startswith("fpr:"))
-    signing = [f"--gpg-sign={fingerprint}", f"--gpg-homedir={keys}"]
+    fingerprint, signing = signing_identity(keys)
     app = root / "app"
     runtime = root / "platform"
     if version == "one":
@@ -190,6 +225,18 @@ def main() -> None:
         if action in ("add-override", "save-override", "add-global-override", "save-global-override",
                       "intervene", "save-intervention", "rename-remote-title", "restore-remote-title"):
             change_settings(action)
+            print("true")
+            return
+        if action == "seed-shared-consumer":
+            require("waffle.flatpak-reads=1" in Path("/proc/cmdline").read_text().split(),
+                    "Shared consumer requires the packaged read guest.")
+            _, _, installed = Adapter().snapshot()
+            require(set(installed) == {APP, RUNTIME}, "Unexpected starting installation.")
+            export_shared_ref(ROOT, system=False)
+            with serve():
+                run("/usr/bin/flatpak", "--user", "install", "--noninteractive",
+                    "--no-related", "--", REMOTE, USER_APP)
+            # The transaction adapter intentionally accepts only its original two refs.
             print("true")
             return
         if action in ("publish-next-update", "seed-read-update"):

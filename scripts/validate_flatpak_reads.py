@@ -104,6 +104,7 @@ def seed_system() -> None:
     root.mkdir(mode=0o700)
     try:
         fixture.export_signed("one", root)
+        fixture.export_shared_ref(root, system=True)
         public = root / "fixture.asc"
         with transport.serve(system_fixture=True):
             fixture.run("/usr/bin/flatpak", "--system", "remote-add", f"--gpg-import={public}",
@@ -112,7 +113,7 @@ def seed_system() -> None:
             native.require("gpg-verify=true" in config and "gpg-verify-summary=true" in config,
                            "The signed system repository must require both verifications.")
             fixture.run("/usr/bin/flatpak", "--system", "install", "--noninteractive",
-                        "--no-related", "--", worker.REMOTE, worker.APP)
+                        "--no-related", "--", worker.REMOTE, worker.APP, fixture.SHARED_RUNTIME)
         fixture.export_signed("read-update", root)
         # Warm the catalog under the identity that will perform the reads.
         with transport.serve(system_fixture=True):
@@ -150,13 +151,70 @@ def check_system_scope() -> None:
                        "Missing system remote was hidden or another scope was used.")
 
 
+def shared_state() -> tuple[str, str]:
+    """Check physical placements separately from the app's declaration."""
+    app = fixture.USER_APP
+    runtime = fixture.SHARED_RUNTIME
+    expected = {
+        ("user", "--app"): {worker.APP[4:], app[4:]},
+        ("user", "--runtime"): {worker.RUNTIME[8:]},
+        ("system", "--app"): {worker.APP[4:]},
+        ("system", "--runtime"): {worker.RUNTIME[8:], runtime[8:]},
+    }
+    for (scope, kind), refs in expected.items():
+        rows = flatpak(scope, "list", kind, "--all", "--columns=ref:full").splitlines()
+        native.require(sorted(rows) == sorted(refs), "Unexpected shared fixture placement.")
+    native.require(flatpak("user", "info", "--show-runtime", "--", app) == runtime[8:],
+                   "The user consumer must declare the system-only runtime.")
+    commits = []
+    for scope, ref in (("user", app), ("system", runtime)):
+        active = flatpak(scope, "info", "--show-commit", "--", ref)
+        origin = flatpak(scope, "info", "--show-origin", "--", ref)
+        cached = flatpak(scope, "remote-info", "--cached", "--show-commit", worker.REMOTE, ref)
+        native.require(origin == worker.REMOTE and re.fullmatch("[0-9a-f]{64}", active)
+                       and active == cached, "Expected one unchanged signed ref per installation.")
+        commits.append(active)
+    native.require(commits[0] != commits[1], "App and runtime commits collided.")
+    return commits[0], commits[1]
+
+
+def verify_shared_declarations(data: dict, scope: str) -> None:
+    native.require(scope in ("user", "system"), "Invalid app installation scope.")
+    expected = {"id": fixture.SHARED_RUNTIME[8:], "scope": scope, "truncated": False,
+                "apps": [fixture.USER_APP[4:]] if scope == "user" else []}
+    native.require(data == {"type": "flatpak_runtime_apps", "results": expected},
+                   "A declaration was attributed to the wrong app installation.")
+
+
+def check_shared_scope(scope: str, identities: tuple[str, str]) -> None:
+    """Runtime placement must never be inferred from declaration scope."""
+    app_id, runtime_id = fixture.USER_APP[4:], fixture.SHARED_RUNTIME[8:]
+    verify_shared_declarations(vm.user_cli("runtime-apps", "flatpak", runtime_id), scope)
+    if scope == "system":
+        correct, wrong = ("runtime", runtime_id), (app_id,)
+        commit, tag = identities[1], "flatpak_runtime_update_info"
+    else:
+        correct, wrong = (app_id,), ("runtime", runtime_id)
+        commit, tag = identities[0], "flatpak_update_info"
+    info = vm.user_cli("update-info", "flatpak", *correct)
+    native.require(info == {"type": tag, "info": {
+        "id": correct[-1], "scope": scope, "remote": worker.REMOTE,
+        "installed_commit": commit, "available_commit": commit,
+    }}, "Shared fixture comparison differed from the native CLI.")
+    result = vm.user_command("/usr/bin/waffle-client", "update-info", "flatpak", *wrong, ok=False)
+    response = json.loads(result.stdout)
+    native.require(result.returncode != 0 and response["outcome"]["status"] == "error"
+                   and response["outcome"]["error"]["code"] == "backend_failure",
+                   "An exact lookup crossed installations.")
+
+
 def check_installed_scope(scope: str, before: str, latest: str, runtime: tuple[str, str]) -> None:
     inventory = vm.user_cli("installed", "flatpak")["results"]
-    native.require(inventory["total"] == len(inventory["packages"]) == 1 and not inventory["failures"],
-                   "Expected exactly one installed application per scope.")
-    item = inventory["packages"][0]
-    native.require(item.get("id") == worker.APP[4:] and item.get("scope") == scope
-                   and item.get("origin") == worker.REMOTE and item.get("source") == "flatpak",
+    expected = [worker.APP[4:]] + ([fixture.USER_APP[4:]] if scope == "user" else [])
+    native.require(inventory["total"] == len(expected) and not inventory["failures"]
+                   and sorted(item["id"] for item in inventory["packages"]) == sorted(expected)
+                   and all(item.get("scope") == scope and item.get("origin") == worker.REMOTE
+                           and item.get("source") == "flatpak" for item in inventory["packages"]),
                    "Inventory returned the wrong ref, remote or scope.")
     declared = flatpak(scope, "info", "--show-runtime", "--", worker.APP)
     native.require(declared == worker.RUNTIME[8:], "The independent CLI reported an unexpected runtime.")
@@ -205,17 +263,28 @@ def run() -> dict:
     system_runtime = native_commits("system", worker.RUNTIME)
     native.require(len(set(user + system + user_runtime + system_runtime)) == 8,
                    "Expected distinct app and runtime commits in each scope.")
+    print("Installing a user app with a system-only runtime", flush=True)
+    vm.user_command("/usr/bin/python", "-I", "/opt/waffle-tests/flatpak_vm_fixture.py", "seed-shared-consumer")
+    identities = shared_state()
+    native.require(len(set(user + system + user_runtime + system_runtime + identities)) == 10,
+                   "Shared fixture reused an existing commit.")
     print("Inspecting the signed system update with the packaged service", flush=True)
+    check_shared_scope("system", identities)
     check_installed_scope("system", *system, system_runtime)
     print("Inspecting the signed user update with the packaged service", flush=True)
     configure("user")
+    check_shared_scope("user", identities)
     check_installed_scope("user", *user, user_runtime)
+    native.require(shared_state() == identities, "Read changed shared runtime or consumer.")
     native.require(native_commits("user") == user and native_commits("system") == system
                    and native_commits("user", worker.RUNTIME) == user_runtime
                    and native_commits("system", worker.RUNTIME) == system_runtime,
                    "Read-only queries changed commit identities.")
-    return {"configured_remote": worker.REMOTE, "installed_user_apps": 1, "installed_system_apps": 1,
-            "distinct_signed_catalogs": True, "distinct_commits": 8,
+    return {"configured_remote": worker.REMOTE, "installed_user_apps": 2, "installed_system_apps": 1,
+            "distinct_signed_catalogs": True, "distinct_commits": 10,
+            "shared_runtime": {"runtime_scope": "system", "app_scope": "user",
+                               "user_declarations": 1, "system_declarations": 0,
+                               "opposite_lookups_refused": 2, "commits_unchanged": True},
             "runtime_updates_per_scope": 1, "cross_kind_lookup": "refused",
             "direct_runtime_apps_per_scope": 1, "runtime_apps_in_empty_system_scope": 0,
             "system_remote_missing": "refused", "matched_full_commits": True, "server_stopped": True,

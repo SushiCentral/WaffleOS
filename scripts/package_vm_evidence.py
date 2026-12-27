@@ -52,8 +52,11 @@ def parse_report(record: str, *, package_hash: str, upgrade_hash: str | None,
         _check_upgrade(data, upgrade_hash)
     if flatpak_reads:
         _match(data.get("packaged_flatpak_updates"), {
-            "configured_remote": "waffle-fixture", "installed_user_apps": 1, "installed_system_apps": 1,
-            "distinct_signed_catalogs": True, "distinct_commits": 8, "runtime_updates_per_scope": 1,
+            "configured_remote": "waffle-fixture", "installed_user_apps": 2, "installed_system_apps": 1,
+            "distinct_signed_catalogs": True, "distinct_commits": 10, "runtime_updates_per_scope": 1,
+            "shared_runtime": {"runtime_scope": "system", "app_scope": "user",
+                               "user_declarations": 1, "system_declarations": 0,
+                               "opposite_lookups_refused": 2, "commits_unchanged": True},
             "cross_kind_lookup": "refused", "direct_runtime_apps_per_scope": 1,
             "runtime_apps_in_empty_system_scope": 0, "system_remote_missing": "refused",
             "matched_full_commits": True, "server_stopped": True, "exact_comparison": True,
