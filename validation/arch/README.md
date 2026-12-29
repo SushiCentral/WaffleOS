@@ -304,8 +304,15 @@ exist. The packaged service must return an empty inventory and an explicit
 error for the remote. The independent CLI then seeds a second signed
 repository and system installation inside the guest. Both installations
 use the same remote name, app ref and runtime ref, with separate keys,
-URLs and eight different commits. After the loopback servers stop, the packaged service
-must match the native inventory, update prefixes and full commit identities
+URLs and eight different commits. The guest also installs a second user
+app whose runtime is present only in the system installation. The native
+CLI checks where the two extra refs are installed and which runtime the
+app declares. The packaged service must report one user declaration and
+zero system declarations for this runtime. Exact lookups for the app in
+system scope and the runtime in user scope must fail.
+
+After the loopback servers stop, the packaged service must match the
+native inventory, update prefixes and all ten full commit identities
 for the selected installation. An app lookup using the runtime ID and a
 runtime lookup using the app ID must both fail. The runner observes a
 Flatpak child in the service's delegated cgroup for each installation and

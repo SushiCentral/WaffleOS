@@ -22,8 +22,8 @@ The detailed sequence, rationale and completion gates are in
   validates reply identities, provider selection and pagination.
 - Protocol 2 rejects protocol 1. Update the client and daemon together, then
   explicitly restart the daemon. All daemon operations remain read-only.
-- The [GitHub workflow](https://github.com/SushiCentral/WaffleOS/actions/runs/52004159957)
-  passed all five jobs at `0aaf7e7`, covering Windows and Ubuntu on Rust 1.94.1
+- The [GitHub workflow](https://github.com/SushiCentral/WaffleOS/actions/runs/52187986338)
+  passed all five jobs at `c21f63b`, covering Windows and Ubuntu on Rust 1.94.1
   and stable, plus native Arch and a signed Flatpak cache.
 - Signed synthetic user-scope HTTP catalog/cache passed through the real adapter
   and client/daemon with the fixture server stopped. Custom XDG cache location
@@ -39,6 +39,11 @@ The detailed sequence, rationale and completion gates are in
   restart. Both clients refused incompatible API versions.
 
 ## Disposable VM experiments
+
+- The [shared runtime guest](TESTING.md#shared-flatpak-runtime-checklist)
+  verified a user app declaring a system-only runtime. Exact lookups stayed
+  within the selected installation. A system query can return zero declaring
+  apps while a user app still depends on that runtime.
 
 - The [signed Flatpak lifecycle](../validation/arch/README.md#per-user-flatpak-transaction-guest)
   uses an ordinary test account and a private installation. The test covers a
@@ -119,8 +124,8 @@ test binaries. The normal Arch package runs the read-only daemon.
    The [27 October attempt](SESSION_REPORT-2026-10-27-transactions.md) stopped
    before boot. The [December rerun](TESTING.md) completed the transition.
 2. Keep [same-name installation checks](validation/system-vm-runtime-upgrade-2026-12-27.json)
-   in package validation. Exercise cases where a user app relies on a
-   system-provided runtime, stale catalogs and disappearing remotes.
+   and the shared runtime fixture in package validation. Cover stale
+   catalogs, disappearing remotes and unavailable runtimes next.
 3. Exercise the packaged reader's per-command control groups across more user
    sessions. Define independent transaction ownership, interruption handling
    and recovery before enabling production mutations.
