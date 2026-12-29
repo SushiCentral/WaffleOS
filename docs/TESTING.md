@@ -9,6 +9,58 @@ test counts describe those revisions. For the combined workspace, run the
 The installed package upgrade, synthetic full-system upgrade, delegated
 cgroup and signed user Flatpak tests each run in separate guests.
 
+## Shared Flatpak runtime checklist
+
+This checkpoint covers Foundation 0.2.0 and API 2. The public daemon remains
+read-only. A user app can depend on a runtime installed for the whole system.
+A list of system apps alone cannot tell us whether that runtime is safe to remove.
+
+### Completed
+
+- [x] Integrate the Desktop and Code-iplier changes. Both histories are in
+  `c21f63b`. All [five hosted jobs](https://github.com/SushiCentral/WaffleOS/actions/runs/52187986338)
+  passed on that revision, including native Arch and both Rust versions on
+  Windows and Ubuntu.
+- [x] Verify the packaged service in a [640 MiB Arch guest](validation/system-vm-shared-runtime-2026-12-27.json).
+  After the 0.1.1 to 0.2.0 upgrade, incompatible clients were refused and
+  an explicit restart activated API 2. The service matched all 250 pacman
+  entries across pages of 100, 100 and 50. Reinstall and removal passed.
+- [x] Install a signed user app with its runtime present only system-wide.
+  The Flatpak CLI independently confirmed placement. Waffle found one user app
+  declaring the runtime and zero system apps declaring it. Both exact lookups
+  in the wrong installation failed. All ten commit identities stayed unchanged.
+  The guest checked metadata and did not launch the app.
+- [x] Check the signing key, scope and saved report for regressions. The
+  first setup attempt lost the signing fingerprint. After the fix, a new
+  guest passed. On `d09e7aa`, all 121 Python tests passed on Arch. Windows
+  passed 120 and skipped the POSIX file-lock test, which passed on Arch.
+- [x] Exercise [interrupted installs and repair](validation/flatpak-repair-2026-12-27.json)
+  and [authorization revalidation](validation/polkit-revalidation-2026-12-27.json)
+  in separate disposable guests. These experiments used test repositories
+  and authorization rules.
+
+The guest used runner tree `6841a1e9b32fcf0c903af3bdc72e0c12e40fc087`.
+The saved report and its regression checks brought the tested tree to
+`5fc343e0d1d63e160c4bef9c09e4dc8f627c6028`. The guest reused the
+[0.1.1 and 0.2.0 development archives](validation/system-vm-runtime-upgrade-2026-12-27.json).
+No product binary or API changed in this checkpoint.
+
+### Next steps
+
+1. [ ] Finish the stale-catalog guest. Confirm the cached result stays stable
+   offline and changes only after an explicit native refresh. Four mock tests
+   passed separately. The guest was interrupted before it produced a verdict.
+2. [ ] Compile and run the missing-remote Rust regression. Remove the remote
+   between the inventory and comparison reads and require an explicit failure.
+   This and the stale-catalog experiment are outside `d09e7aa`.
+3. [ ] Test competing writers, service restarts and changes during repair.
+   Require new consent whenever the reviewed state changes.
+4. [ ] Validate real authorization, recovery and transaction ownership before
+   enabling package changes through the production service.
+5. [ ] Follow the [roadmap](ROADMAP.md) for desktop clients, release signing,
+   installer, boot and recovery tests. The guest booted directly into Linux
+   on ext4. GRUB, Btrfs rollback and an installable ISO remain unverified.
+
 ## Runtime checks and package build — 27 December 2026
 
 The [clean development package](validation/arch-runtime-package-2026-12-27.json)

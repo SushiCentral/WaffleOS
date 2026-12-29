@@ -135,7 +135,7 @@ test the portable Rust workspace.
 | VM-only approved upgrade | Opt-in [QEMU experiment](validation/arch/README.md#authorized-upgrade-guest) with live progress and interruption reporting |
 | Package installation, removal, refresh and applying updates via the daemon | Planned, along with OS authorization and a privileged service |
 | Arch package and opt-in systemd user unit | [Package validation](packaging/README.md) is separate from the [installed VM lifecycle](docs/TESTING.md). |
-| GitHub checks | [Five hosted checks passed on `0aaf7e7`](https://github.com/SushiCentral/WaffleOS/actions/runs/52004159957). See [Testing](docs/TESTING.md) for later local changes. |
+| GitHub checks | [Five hosted checks passed on `c21f63b`](https://github.com/SushiCentral/WaffleOS/actions/runs/52187986338). See the [validation checklist](docs/TESTING.md#shared-flatpak-runtime-checklist) for the subsequent guest results and next steps. |
 | ISO, Btrfs recovery, GRUB, Calamares, desktop branding | Planned |
 
 Search results identify their source and origin; an origin is not a trust
